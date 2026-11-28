@@ -2,6 +2,8 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
+    // Keep only genuinely cross-collection guards at root. Collection-specific helper graphs
+    // are localized to the match blocks that consume them to limit inherited compiled scope.
 
     function isActiveStaff() {
       return request.auth != null
@@ -15,186 +17,10 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/staffProfiles/$(request.auth.uid)).data.role == 'owner';
     }
 
-    function isAnyStaffProfile() {
-      return request.auth != null
-        && exists(/databases/$(database)/documents/staffProfiles/$(request.auth.uid));
-    }
-
-    function isValidNormalizedEmail(value) {
-      return value is string
-        && value.size() <= 254
-        && value.matches('^[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}$');
-    }
-
-    function hasEligibleClientToken() {
-      return request.auth != null
-        && ('firebase' in request.auth.token)
-        && request.auth.token.get('email', null) is string
-        && request.auth.token.email.size() > 0
-        && (
-          request.auth.token.firebase.sign_in_provider == 'password'
-          || (
-            request.auth.token.firebase.sign_in_provider == 'google.com'
-            && request.auth.token.get('email_verified', false) == true
-          )
-        );
-    }
-
-    function hasEligibleClientAuth() {
-      return hasEligibleClientToken()
-        && isValidNormalizedEmail(normalizedAuthEmail());
-    }
-
-    function normalizedAuthEmail() {
-      return request.auth.token.email.trim().lower();
-    }
-
-    function getClientAccountDoc(uid) {
-      return get(/databases/$(database)/documents/clientAccounts/$(uid));
-    }
-
-    function isValidActiveClientAccountDoc(uid) {
-      return getClientAccountDoc(uid).data.uid == uid
-        && getClientAccountDoc(uid).data.role == 'client'
-        && getClientAccountDoc(uid).data.status == 'active'
-        && getClientAccountDoc(uid).data.customerId is string
-        && getClientAccountDoc(uid).data.customerId.size() >= 1;
-    }
-
-    function isActiveClient() {
-      return hasEligibleClientToken()
-        && !isAnyStaffProfile()
-        && isValidActiveClientAccountDoc(request.auth.uid);
-    }
-
-    function isActiveClientCustomerMatchForClient(uid, customerId) {
-      return getClientAccountDoc(uid).data.profileSource in ['linked_customer', 'isolated_client_profile']
-        && getClientAccountDoc(uid).data.customerId == customerId
-        && get(/databases/$(database)/documents/clientCustomerLinks/$(customerId)).data.ownerUid == uid
-        && get(/databases/$(database)/documents/clientCustomerLinks/$(customerId)).data.profileSource
-          == getClientAccountDoc(uid).data.profileSource
-        && (
-          getClientAccountDoc(uid).data.profileSource == 'linked_customer'
-          || customerId == ('client_' + uid)
-        );
-    }
-
-    function isClientOwnerOfCustomer(customerId) {
-      return isActiveClient()
-        && customerId is string
-        && customerId.size() >= 1
-        && isActiveClientCustomerMatchForClient(request.auth.uid, customerId);
-    }
-
-    function isClientDocumentOwner(data) {
-      return data != null
-        && isActiveClient()
-        && (
-          data.get('clientUid', '') == request.auth.uid
-          || (
-            ('customerId' in data)
-            && data.customerId is string
-            && data.customerId.size() >= 1
-            && isActiveClientCustomerMatchForClient(request.auth.uid, data.customerId)
-          )
-        );
-    }
-
-    function isClientReadableParentInvoiceDoc(invoiceId, childData) {
-      let inv = get(/databases/$(database)/documents/invoices/$(invoiceId));
-      return inv != null
-        && inv.data.invoiceStatus in ['issued', 'void']
-        && isClientDocumentOwner(inv.data)
-        && (!('customerId' in childData)
-          || childData.customerId == inv.data.get('customerId', ''))
-        && (!('bookingId' in childData)
-          || childData.bookingId == inv.data.get('bookingId', ''))
-        && (!('invoiceNumber' in childData)
-          || childData.invoiceNumber == inv.data.get('invoiceNumber', ''))
-        && inv.data.get('clientUid', '') in ['', request.auth.uid]
-        && childData.get('clientUid', '') in ['', request.auth.uid];
-    }
-
-    function isClientReadableParentInvoice(childData) {
-      let invoiceId = childData.get('invoiceId', '');
-      return invoiceId is string
-        && invoiceId.size() >= 1
-        && isClientReadableParentInvoiceDoc(invoiceId, childData);
-    }
-
       function isFactoryResetLocked() {
         let op = get(/databases/$(database)/documents/systemOperations/factoryReset);
         return op != null && op.data.status in ['running', 'paused', 'failed'];
       }
-
-    function isFactoryResetRunning() {
-      return get(/databases/$(database)/documents/systemOperations/factoryReset).data.status == 'running'
-        && get(/databases/$(database)/documents/systemOperations/factoryReset).data.operationId is string
-        && get(/databases/$(database)/documents/systemOperations/factoryReset).data.operationId.size() >= 8;
-    }
-
-    function canFactoryResetDelete() {
-      return isActiveOwner() && isFactoryResetRunning();
-    }
-
-    function isValidCommissionRoleEntry(entry) {
-      return entry is map
-        && entry.size() == 3
-        && entry.basis in ['none', 'fixed', 'hourly', 'manual']
-        && entry.rate is int
-        && entry.rate >= 0
-        && entry.amount is int
-        && entry.amount >= 0;
-    }
-
-    function isValidBookingCommissionSnapshotV1(snap) {
-      return snap is map
-        && snap.size() == 5
-        && snap.staffBasis in ['package', 'rehearsal_hourly', 'none']
-        && snap.staffRate is number
-        && snap.staffRate >= 0
-        && snap.staffAmount is number
-        && snap.staffAmount >= 0
-        && snap.recordingOperatorAmount is number
-        && snap.recordingOperatorAmount >= 0
-        && snap.settingsVersion is int
-        && snap.settingsVersion >= 1;
-    }
-
-    function isValidBookingCommissionSnapshotV2(snap) {
-      return snap is map
-        && snap.size() == 5
-        && snap.schemaVersion == 2
-        && isValidCommissionRoleEntry(snap.staff)
-        && isValidCommissionRoleEntry(snap.owner)
-        && isValidCommissionRoleEntry(snap.recordingOperator)
-        && snap.settingsVersion is int
-        && snap.settingsVersion >= 1;
-    }
-
-    function isValidConsumableStockMap(stock) {
-      return stock is map
-        && stock.size() == 1
-        && stock.onHandQuantity is number
-        && stock.onHandQuantity >= 0;
-    }
-
-    function isValidEquipmentStockMap(stock) {
-      return stock is map
-        && stock.size() == 4
-        && stock.availableQuantity is int
-        && stock.availableQuantity >= 0
-        && stock.maintenanceQuantity is int
-        && stock.maintenanceQuantity >= 0
-        && stock.damagedQuantity is int
-        && stock.damagedQuantity >= 0
-        && stock.retiredQuantity is int
-        && stock.retiredQuantity >= 0;
-    }
-
-    function isValidBookkeepingPaymentMethod(method) {
-      return method in ['cash', 'transfer', 'qris', 'other'];
-    }
 
     match /staffProfiles/{uid} {
       allow get: if request.auth != null
@@ -505,6 +331,12 @@ service cloud.firestore {
     }
 
     match /customers/{customerId} {
+      function isValidNormalizedEmail(value) {
+        return value is string
+          && value.size() <= 254
+          && value.matches('^[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}$');
+      }
+
       allow read: if isActiveStaff();
 
       allow create, update: if isActiveStaff()
@@ -522,7 +354,6 @@ service cloud.firestore {
                     || (request.resource.data.status == 'merged'
                         && request.resource.data.mergedIntoCustomerId == resource.data.mergedIntoCustomerId)))
         );
-
 
       function isValidCustomerShape(data, customerId) {
         return data.keys().hasOnly([
@@ -601,7 +432,6 @@ service cloud.firestore {
         && isValidPhoneIndex(request.resource.data)
         && request.resource.data.version == (resource == null ? 1 : resource.data.version + 1);
 
-
       function isValidPhoneIndex(data) {
         return data.size() == 6
           && data.phoneNormalized is string
@@ -618,6 +448,45 @@ service cloud.firestore {
     }
 
     match /bookings/{bookingId} {
+      function getClientAccountDoc(uid) {
+        return get(/databases/$(database)/documents/clientAccounts/$(uid));
+      }
+
+      function isValidCommissionRoleEntry(entry) {
+        return entry is map
+          && entry.size() == 3
+          && entry.basis in ['none', 'fixed', 'hourly', 'manual']
+          && entry.rate is int
+          && entry.rate >= 0
+          && entry.amount is int
+          && entry.amount >= 0;
+      }
+
+      function isValidBookingCommissionSnapshotV1(snap) {
+        return snap is map
+          && snap.size() == 5
+          && snap.staffBasis in ['package', 'rehearsal_hourly', 'none']
+          && snap.staffRate is number
+          && snap.staffRate >= 0
+          && snap.staffAmount is number
+          && snap.staffAmount >= 0
+          && snap.recordingOperatorAmount is number
+          && snap.recordingOperatorAmount >= 0
+          && snap.settingsVersion is int
+          && snap.settingsVersion >= 1;
+      }
+
+      function isValidBookingCommissionSnapshotV2(snap) {
+        return snap is map
+          && snap.size() == 5
+          && snap.schemaVersion == 2
+          && isValidCommissionRoleEntry(snap.staff)
+          && isValidCommissionRoleEntry(snap.owner)
+          && isValidCommissionRoleEntry(snap.recordingOperator)
+          && snap.settingsVersion is int
+          && snap.settingsVersion >= 1;
+      }
+
       allow read: if isActiveStaff();
 
       allow create: if isActiveStaff()
@@ -633,7 +502,6 @@ service cloud.firestore {
       allow update: if isActiveStaff()
         && !isFactoryResetLocked()
         && isValidBookingUpdate(request.resource.data, resource.data, bookingId);
-
 
       function isActiveLinkedCrmClientCustomerMatch(uid, customerId) {
         let acct = getClientAccountDoc(uid);
@@ -1183,6 +1051,69 @@ service cloud.firestore {
     }
 
     match /clientReservations/{bookingId} {
+      function isAnyStaffProfile() {
+        return request.auth != null
+          && exists(/databases/$(database)/documents/staffProfiles/$(request.auth.uid));
+      }
+
+      function hasEligibleClientToken() {
+        return request.auth != null
+          && ('firebase' in request.auth.token)
+          && request.auth.token.get('email', null) is string
+          && request.auth.token.email.size() > 0
+          && (
+            request.auth.token.firebase.sign_in_provider == 'password'
+            || (
+              request.auth.token.firebase.sign_in_provider == 'google.com'
+              && request.auth.token.get('email_verified', false) == true
+            )
+          );
+      }
+
+      function getClientAccountDoc(uid) {
+        return get(/databases/$(database)/documents/clientAccounts/$(uid));
+      }
+
+      function isValidActiveClientAccountDoc(uid) {
+        return getClientAccountDoc(uid).data.uid == uid
+          && getClientAccountDoc(uid).data.role == 'client'
+          && getClientAccountDoc(uid).data.status == 'active'
+          && getClientAccountDoc(uid).data.customerId is string
+          && getClientAccountDoc(uid).data.customerId.size() >= 1;
+      }
+
+      function isActiveClient() {
+        return hasEligibleClientToken()
+          && !isAnyStaffProfile()
+          && isValidActiveClientAccountDoc(request.auth.uid);
+      }
+
+      function isActiveClientCustomerMatchForClient(uid, customerId) {
+        return getClientAccountDoc(uid).data.profileSource in ['linked_customer', 'isolated_client_profile']
+          && getClientAccountDoc(uid).data.customerId == customerId
+          && get(/databases/$(database)/documents/clientCustomerLinks/$(customerId)).data.ownerUid == uid
+          && get(/databases/$(database)/documents/clientCustomerLinks/$(customerId)).data.profileSource
+            == getClientAccountDoc(uid).data.profileSource
+          && (
+            getClientAccountDoc(uid).data.profileSource == 'linked_customer'
+            || customerId == ('client_' + uid)
+          );
+      }
+
+      function isClientDocumentOwner(data) {
+        return data != null
+          && isActiveClient()
+          && (
+            data.get('clientUid', '') == request.auth.uid
+            || (
+              ('customerId' in data)
+              && data.customerId is string
+              && data.customerId.size() >= 1
+              && isActiveClientCustomerMatchForClient(request.auth.uid, data.customerId)
+            )
+          );
+      }
+
       allow get, list: if isActiveStaff() || isClientDocumentOwner(resource.data);
       allow create, update: if isActiveStaff()
         && !isFactoryResetLocked()
@@ -1361,6 +1292,94 @@ service cloud.firestore {
     }
 
     match /invoices/{invoiceId} {
+      function isAnyStaffProfile() {
+        return request.auth != null
+          && exists(/databases/$(database)/documents/staffProfiles/$(request.auth.uid));
+      }
+
+      function hasEligibleClientToken() {
+        return request.auth != null
+          && ('firebase' in request.auth.token)
+          && request.auth.token.get('email', null) is string
+          && request.auth.token.email.size() > 0
+          && (
+            request.auth.token.firebase.sign_in_provider == 'password'
+            || (
+              request.auth.token.firebase.sign_in_provider == 'google.com'
+              && request.auth.token.get('email_verified', false) == true
+            )
+          );
+      }
+
+      function getClientAccountDoc(uid) {
+        return get(/databases/$(database)/documents/clientAccounts/$(uid));
+      }
+
+      function isValidActiveClientAccountDoc(uid) {
+        return getClientAccountDoc(uid).data.uid == uid
+          && getClientAccountDoc(uid).data.role == 'client'
+          && getClientAccountDoc(uid).data.status == 'active'
+          && getClientAccountDoc(uid).data.customerId is string
+          && getClientAccountDoc(uid).data.customerId.size() >= 1;
+      }
+
+      function isActiveClient() {
+        return hasEligibleClientToken()
+          && !isAnyStaffProfile()
+          && isValidActiveClientAccountDoc(request.auth.uid);
+      }
+
+      function isActiveClientCustomerMatchForClient(uid, customerId) {
+        return getClientAccountDoc(uid).data.profileSource in ['linked_customer', 'isolated_client_profile']
+          && getClientAccountDoc(uid).data.customerId == customerId
+          && get(/databases/$(database)/documents/clientCustomerLinks/$(customerId)).data.ownerUid == uid
+          && get(/databases/$(database)/documents/clientCustomerLinks/$(customerId)).data.profileSource
+            == getClientAccountDoc(uid).data.profileSource
+          && (
+            getClientAccountDoc(uid).data.profileSource == 'linked_customer'
+            || customerId == ('client_' + uid)
+          );
+      }
+
+      function isClientDocumentOwner(data) {
+        return data != null
+          && isActiveClient()
+          && (
+            data.get('clientUid', '') == request.auth.uid
+            || (
+              ('customerId' in data)
+              && data.customerId is string
+              && data.customerId.size() >= 1
+              && isActiveClientCustomerMatchForClient(request.auth.uid, data.customerId)
+            )
+          );
+      }
+
+      function isClientReadableParentInvoiceDoc(invoiceId, childData) {
+        let inv = get(/databases/$(database)/documents/invoices/$(invoiceId));
+        return inv != null
+          && inv.data.invoiceStatus in ['issued', 'void']
+          && isClientDocumentOwner(inv.data)
+          && (!('customerId' in childData)
+            || childData.customerId == inv.data.get('customerId', ''))
+          && (!('bookingId' in childData)
+            || childData.bookingId == inv.data.get('bookingId', ''))
+          && (!('invoiceNumber' in childData)
+            || childData.invoiceNumber == inv.data.get('invoiceNumber', ''))
+          && inv.data.get('clientUid', '') in ['', request.auth.uid]
+          && childData.get('clientUid', '') in ['', request.auth.uid];
+      }
+
+      function isFactoryResetRunning() {
+        return get(/databases/$(database)/documents/systemOperations/factoryReset).data.status == 'running'
+          && get(/databases/$(database)/documents/systemOperations/factoryReset).data.operationId is string
+          && get(/databases/$(database)/documents/systemOperations/factoryReset).data.operationId.size() >= 8;
+      }
+
+      function canFactoryResetDelete() {
+        return isActiveOwner() && isFactoryResetRunning();
+      }
+
       allow get: if isActiveStaff()
         || (resource != null && isClientReadableInvoiceData(resource.data));
 
@@ -1442,7 +1461,6 @@ service cloud.firestore {
             )
           )
         );
-
 
       function isClientReadableInvoiceData(data) {
         return data != null
@@ -1752,6 +1770,91 @@ service cloud.firestore {
     }
 
     match /paymentTransactions/{transactionId} {
+      function isAnyStaffProfile() {
+        return request.auth != null
+          && exists(/databases/$(database)/documents/staffProfiles/$(request.auth.uid));
+      }
+
+      function hasEligibleClientToken() {
+        return request.auth != null
+          && ('firebase' in request.auth.token)
+          && request.auth.token.get('email', null) is string
+          && request.auth.token.email.size() > 0
+          && (
+            request.auth.token.firebase.sign_in_provider == 'password'
+            || (
+              request.auth.token.firebase.sign_in_provider == 'google.com'
+              && request.auth.token.get('email_verified', false) == true
+            )
+          );
+      }
+
+      function getClientAccountDoc(uid) {
+        return get(/databases/$(database)/documents/clientAccounts/$(uid));
+      }
+
+      function isValidActiveClientAccountDoc(uid) {
+        return getClientAccountDoc(uid).data.uid == uid
+          && getClientAccountDoc(uid).data.role == 'client'
+          && getClientAccountDoc(uid).data.status == 'active'
+          && getClientAccountDoc(uid).data.customerId is string
+          && getClientAccountDoc(uid).data.customerId.size() >= 1;
+      }
+
+      function isActiveClient() {
+        return hasEligibleClientToken()
+          && !isAnyStaffProfile()
+          && isValidActiveClientAccountDoc(request.auth.uid);
+      }
+
+      function isActiveClientCustomerMatchForClient(uid, customerId) {
+        return getClientAccountDoc(uid).data.profileSource in ['linked_customer', 'isolated_client_profile']
+          && getClientAccountDoc(uid).data.customerId == customerId
+          && get(/databases/$(database)/documents/clientCustomerLinks/$(customerId)).data.ownerUid == uid
+          && get(/databases/$(database)/documents/clientCustomerLinks/$(customerId)).data.profileSource
+            == getClientAccountDoc(uid).data.profileSource
+          && (
+            getClientAccountDoc(uid).data.profileSource == 'linked_customer'
+            || customerId == ('client_' + uid)
+          );
+      }
+
+      function isClientDocumentOwner(data) {
+        return data != null
+          && isActiveClient()
+          && (
+            data.get('clientUid', '') == request.auth.uid
+            || (
+              ('customerId' in data)
+              && data.customerId is string
+              && data.customerId.size() >= 1
+              && isActiveClientCustomerMatchForClient(request.auth.uid, data.customerId)
+            )
+          );
+      }
+
+      function isClientReadableParentInvoiceDoc(invoiceId, childData) {
+        let inv = get(/databases/$(database)/documents/invoices/$(invoiceId));
+        return inv != null
+          && inv.data.invoiceStatus in ['issued', 'void']
+          && isClientDocumentOwner(inv.data)
+          && (!('customerId' in childData)
+            || childData.customerId == inv.data.get('customerId', ''))
+          && (!('bookingId' in childData)
+            || childData.bookingId == inv.data.get('bookingId', ''))
+          && (!('invoiceNumber' in childData)
+            || childData.invoiceNumber == inv.data.get('invoiceNumber', ''))
+          && inv.data.get('clientUid', '') in ['', request.auth.uid]
+          && childData.get('clientUid', '') in ['', request.auth.uid];
+      }
+
+      function isClientReadableParentInvoice(childData) {
+        let invoiceId = childData.get('invoiceId', '');
+        return invoiceId is string
+          && invoiceId.size() >= 1
+          && isClientReadableParentInvoiceDoc(invoiceId, childData);
+      }
+
       allow get, list: if isActiveStaff()
         || (resource != null && isClientReadableParentInvoice(resource.data));
 
@@ -1855,6 +1958,91 @@ service cloud.firestore {
     }
 
     match /paymentEvidence/{evidenceId} {
+      function isAnyStaffProfile() {
+        return request.auth != null
+          && exists(/databases/$(database)/documents/staffProfiles/$(request.auth.uid));
+      }
+
+      function hasEligibleClientToken() {
+        return request.auth != null
+          && ('firebase' in request.auth.token)
+          && request.auth.token.get('email', null) is string
+          && request.auth.token.email.size() > 0
+          && (
+            request.auth.token.firebase.sign_in_provider == 'password'
+            || (
+              request.auth.token.firebase.sign_in_provider == 'google.com'
+              && request.auth.token.get('email_verified', false) == true
+            )
+          );
+      }
+
+      function getClientAccountDoc(uid) {
+        return get(/databases/$(database)/documents/clientAccounts/$(uid));
+      }
+
+      function isValidActiveClientAccountDoc(uid) {
+        return getClientAccountDoc(uid).data.uid == uid
+          && getClientAccountDoc(uid).data.role == 'client'
+          && getClientAccountDoc(uid).data.status == 'active'
+          && getClientAccountDoc(uid).data.customerId is string
+          && getClientAccountDoc(uid).data.customerId.size() >= 1;
+      }
+
+      function isActiveClient() {
+        return hasEligibleClientToken()
+          && !isAnyStaffProfile()
+          && isValidActiveClientAccountDoc(request.auth.uid);
+      }
+
+      function isActiveClientCustomerMatchForClient(uid, customerId) {
+        return getClientAccountDoc(uid).data.profileSource in ['linked_customer', 'isolated_client_profile']
+          && getClientAccountDoc(uid).data.customerId == customerId
+          && get(/databases/$(database)/documents/clientCustomerLinks/$(customerId)).data.ownerUid == uid
+          && get(/databases/$(database)/documents/clientCustomerLinks/$(customerId)).data.profileSource
+            == getClientAccountDoc(uid).data.profileSource
+          && (
+            getClientAccountDoc(uid).data.profileSource == 'linked_customer'
+            || customerId == ('client_' + uid)
+          );
+      }
+
+      function isClientDocumentOwner(data) {
+        return data != null
+          && isActiveClient()
+          && (
+            data.get('clientUid', '') == request.auth.uid
+            || (
+              ('customerId' in data)
+              && data.customerId is string
+              && data.customerId.size() >= 1
+              && isActiveClientCustomerMatchForClient(request.auth.uid, data.customerId)
+            )
+          );
+      }
+
+      function isClientReadableParentInvoiceDoc(invoiceId, childData) {
+        let inv = get(/databases/$(database)/documents/invoices/$(invoiceId));
+        return inv != null
+          && inv.data.invoiceStatus in ['issued', 'void']
+          && isClientDocumentOwner(inv.data)
+          && (!('customerId' in childData)
+            || childData.customerId == inv.data.get('customerId', ''))
+          && (!('bookingId' in childData)
+            || childData.bookingId == inv.data.get('bookingId', ''))
+          && (!('invoiceNumber' in childData)
+            || childData.invoiceNumber == inv.data.get('invoiceNumber', ''))
+          && inv.data.get('clientUid', '') in ['', request.auth.uid]
+          && childData.get('clientUid', '') in ['', request.auth.uid];
+      }
+
+      function isClientReadableParentInvoice(childData) {
+        let invoiceId = childData.get('invoiceId', '');
+        return invoiceId is string
+          && invoiceId.size() >= 1
+          && isClientReadableParentInvoiceDoc(invoiceId, childData);
+      }
+
       allow get, list: if isActiveStaff()
         || (resource != null && isClientReadableParentInvoice(resource.data));
 
@@ -1895,7 +2083,6 @@ service cloud.firestore {
           || (request.resource.data.status == 'rejected'
             && isValidStaffEvidenceRejectUpdate(request.resource.data))
         );
-
 
       // ------------------------------------------------------------------
       // Payment Evidence & Verification v1 Helpers
@@ -2063,6 +2250,43 @@ service cloud.firestore {
     }
 
     match /paymentEvidenceLocks/{invoiceId} {
+      function isAnyStaffProfile() {
+        return request.auth != null
+          && exists(/databases/$(database)/documents/staffProfiles/$(request.auth.uid));
+      }
+
+      function hasEligibleClientToken() {
+        return request.auth != null
+          && ('firebase' in request.auth.token)
+          && request.auth.token.get('email', null) is string
+          && request.auth.token.email.size() > 0
+          && (
+            request.auth.token.firebase.sign_in_provider == 'password'
+            || (
+              request.auth.token.firebase.sign_in_provider == 'google.com'
+              && request.auth.token.get('email_verified', false) == true
+            )
+          );
+      }
+
+      function getClientAccountDoc(uid) {
+        return get(/databases/$(database)/documents/clientAccounts/$(uid));
+      }
+
+      function isValidActiveClientAccountDoc(uid) {
+        return getClientAccountDoc(uid).data.uid == uid
+          && getClientAccountDoc(uid).data.role == 'client'
+          && getClientAccountDoc(uid).data.status == 'active'
+          && getClientAccountDoc(uid).data.customerId is string
+          && getClientAccountDoc(uid).data.customerId.size() >= 1;
+      }
+
+      function isActiveClient() {
+        return hasEligibleClientToken()
+          && !isAnyStaffProfile()
+          && isValidActiveClientAccountDoc(request.auth.uid);
+      }
+
       allow get: if isActiveStaff()
         || (
           isActiveClient()
@@ -2110,6 +2334,43 @@ service cloud.firestore {
     }
 
     match /refundCases/{refundId} {
+      function isAnyStaffProfile() {
+        return request.auth != null
+          && exists(/databases/$(database)/documents/staffProfiles/$(request.auth.uid));
+      }
+
+      function hasEligibleClientToken() {
+        return request.auth != null
+          && ('firebase' in request.auth.token)
+          && request.auth.token.get('email', null) is string
+          && request.auth.token.email.size() > 0
+          && (
+            request.auth.token.firebase.sign_in_provider == 'password'
+            || (
+              request.auth.token.firebase.sign_in_provider == 'google.com'
+              && request.auth.token.get('email_verified', false) == true
+            )
+          );
+      }
+
+      function getClientAccountDoc(uid) {
+        return get(/databases/$(database)/documents/clientAccounts/$(uid));
+      }
+
+      function isValidActiveClientAccountDoc(uid) {
+        return getClientAccountDoc(uid).data.uid == uid
+          && getClientAccountDoc(uid).data.role == 'client'
+          && getClientAccountDoc(uid).data.status == 'active'
+          && getClientAccountDoc(uid).data.customerId is string
+          && getClientAccountDoc(uid).data.customerId.size() >= 1;
+      }
+
+      function isActiveClient() {
+        return hasEligibleClientToken()
+          && !isAnyStaffProfile()
+          && isValidActiveClientAccountDoc(request.auth.uid);
+      }
+
       allow get, list: if isActiveStaff()
         || (isActiveClient() && resource != null && resource.data.get('clientUid', '') == request.auth.uid);
       allow create: if isActiveStaff()
@@ -2188,6 +2449,41 @@ service cloud.firestore {
     }
 
     match /commissionPostingItems/{itemId} {
+      function isValidCommissionRoleEntry(entry) {
+        return entry is map
+          && entry.size() == 3
+          && entry.basis in ['none', 'fixed', 'hourly', 'manual']
+          && entry.rate is int
+          && entry.rate >= 0
+          && entry.amount is int
+          && entry.amount >= 0;
+      }
+
+      function isValidBookingCommissionSnapshotV1(snap) {
+        return snap is map
+          && snap.size() == 5
+          && snap.staffBasis in ['package', 'rehearsal_hourly', 'none']
+          && snap.staffRate is number
+          && snap.staffRate >= 0
+          && snap.staffAmount is number
+          && snap.staffAmount >= 0
+          && snap.recordingOperatorAmount is number
+          && snap.recordingOperatorAmount >= 0
+          && snap.settingsVersion is int
+          && snap.settingsVersion >= 1;
+      }
+
+      function isValidBookingCommissionSnapshotV2(snap) {
+        return snap is map
+          && snap.size() == 5
+          && snap.schemaVersion == 2
+          && isValidCommissionRoleEntry(snap.staff)
+          && isValidCommissionRoleEntry(snap.owner)
+          && isValidCommissionRoleEntry(snap.recordingOperator)
+          && snap.settingsVersion is int
+          && snap.settingsVersion >= 1;
+      }
+
       allow read: if isActiveOwner();
 
       allow create: if isActiveOwner()
@@ -2262,6 +2558,10 @@ service cloud.firestore {
     }
 
     match /bookkeepingEntries/{entryId} {
+      function isValidBookkeepingPaymentMethod(method) {
+        return method in ['cash', 'transfer', 'qris', 'other'];
+      }
+
       allow read: if isActiveOwner();
 
       allow create: if isActiveOwner()
@@ -2286,7 +2586,6 @@ service cloud.firestore {
           isValidBookkeepingSettlementAggregateUpdate(request.resource.data, resource.data, entryId)
           || isValidManualBookkeepingReversalMarkUpdate(request.resource.data, resource.data, entryId)
         );
-
 
       function isValidCommissionBookkeepingEntryCreate(data, entryId) {
         let batchAfter = getAfter(/databases/$(database)/documents/commissionBatches/$(data.sourceId));
@@ -2505,6 +2804,10 @@ service cloud.firestore {
     }
 
     match /bookkeepingSettlements/{settlementId} {
+      function isValidBookkeepingPaymentMethod(method) {
+        return method in ['cash', 'transfer', 'qris', 'other'];
+      }
+
       allow read: if isActiveOwner();
 
       allow create: if isActiveOwner()
@@ -2615,6 +2918,26 @@ service cloud.firestore {
     }
 
     match /inventoryItems/{itemId} {
+      function isValidConsumableStockMap(stock) {
+        return stock is map
+          && stock.size() == 1
+          && stock.onHandQuantity is number
+          && stock.onHandQuantity >= 0;
+      }
+
+      function isValidEquipmentStockMap(stock) {
+        return stock is map
+          && stock.size() == 4
+          && stock.availableQuantity is int
+          && stock.availableQuantity >= 0
+          && stock.maintenanceQuantity is int
+          && stock.maintenanceQuantity >= 0
+          && stock.damagedQuantity is int
+          && stock.damagedQuantity >= 0
+          && stock.retiredQuantity is int
+          && stock.retiredQuantity >= 0;
+      }
+
       allow read: if isActiveStaff();
 
       allow create: if isActiveStaff()
@@ -2648,7 +2971,6 @@ service cloud.firestore {
           || isValidInventoryArchiveOrReactivateUpdate(request.resource.data, resource.data)
           || isValidInventoryMovementLinkedUpdate(request.resource.data, resource.data, itemId)
         );
-
 
       function isValidInventoryCategory(catId) {
         return catId in [
@@ -2881,6 +3203,26 @@ service cloud.firestore {
     }
 
     match /inventoryMovements/{movementId} {
+      function isValidConsumableStockMap(stock) {
+        return stock is map
+          && stock.size() == 1
+          && stock.onHandQuantity is number
+          && stock.onHandQuantity >= 0;
+      }
+
+      function isValidEquipmentStockMap(stock) {
+        return stock is map
+          && stock.size() == 4
+          && stock.availableQuantity is int
+          && stock.availableQuantity >= 0
+          && stock.maintenanceQuantity is int
+          && stock.maintenanceQuantity >= 0
+          && stock.damagedQuantity is int
+          && stock.damagedQuantity >= 0
+          && stock.retiredQuantity is int
+          && stock.retiredQuantity >= 0;
+      }
+
       allow read: if isActiveStaff();
 
       allow create: if isActiveStaff()
@@ -3350,6 +3692,53 @@ service cloud.firestore {
     }
 
     match /publicBookingRequests/{requestId} {
+      function isAnyStaffProfile() {
+        return request.auth != null
+          && exists(/databases/$(database)/documents/staffProfiles/$(request.auth.uid));
+      }
+
+      function hasEligibleClientToken() {
+        return request.auth != null
+          && ('firebase' in request.auth.token)
+          && request.auth.token.get('email', null) is string
+          && request.auth.token.email.size() > 0
+          && (
+            request.auth.token.firebase.sign_in_provider == 'password'
+            || (
+              request.auth.token.firebase.sign_in_provider == 'google.com'
+              && request.auth.token.get('email_verified', false) == true
+            )
+          );
+      }
+
+      function getClientAccountDoc(uid) {
+        return get(/databases/$(database)/documents/clientAccounts/$(uid));
+      }
+
+      function isValidActiveClientAccountDoc(uid) {
+        return getClientAccountDoc(uid).data.uid == uid
+          && getClientAccountDoc(uid).data.role == 'client'
+          && getClientAccountDoc(uid).data.status == 'active'
+          && getClientAccountDoc(uid).data.customerId is string
+          && getClientAccountDoc(uid).data.customerId.size() >= 1;
+      }
+
+      function isActiveClient() {
+        return hasEligibleClientToken()
+          && !isAnyStaffProfile()
+          && isValidActiveClientAccountDoc(request.auth.uid);
+      }
+
+      function isFactoryResetRunning() {
+        return get(/databases/$(database)/documents/systemOperations/factoryReset).data.status == 'running'
+          && get(/databases/$(database)/documents/systemOperations/factoryReset).data.operationId is string
+          && get(/databases/$(database)/documents/systemOperations/factoryReset).data.operationId.size() >= 8;
+      }
+
+      function canFactoryResetDelete() {
+        return isActiveOwner() && isFactoryResetRunning();
+      }
+
       allow get, list: if isActiveStaff()
         || (
           isActiveClient()
@@ -3366,7 +3755,6 @@ service cloud.firestore {
           (isActiveStaff() && isValidBookingRequestStaffUpdate(request.resource.data, resource.data, requestId))
           || (isActiveClient() && isValidBookingRequestClientOfferResponseUpdate(request.resource.data, resource.data, requestId))
         );
-
 
       function isValidPublicBookingRequestUpdateKeys(nextData, prevData) {
         return nextData.diff(prevData).affectedKeys().hasOnly([
@@ -3919,21 +4307,58 @@ service cloud.firestore {
       }
     }
 
-    function isValidSha256Hex(value) {
-      return value is string && value.matches('^[0-9a-f]{64}$');
-    }
-
-    function isBookingEligibleForReviewInvitation(bookingId) {
-      let booking = get(/databases/$(database)/documents/bookings/$(bookingId));
-      return booking != null
-        && booking.data.sessionStatus == 'completed'
-        && booking.data.actualCompletedAt is timestamp
-        && booking.data.deliveryMode == 'studio'
-        && booking.data.customerId is string
-        && booking.data.customerId.size() >= 1;
-    }
-
     match /reviewInvitations/{tokenHash} {
+      function isAnyStaffProfile() {
+        return request.auth != null
+          && exists(/databases/$(database)/documents/staffProfiles/$(request.auth.uid));
+      }
+
+      function hasEligibleClientToken() {
+        return request.auth != null
+          && ('firebase' in request.auth.token)
+          && request.auth.token.get('email', null) is string
+          && request.auth.token.email.size() > 0
+          && (
+            request.auth.token.firebase.sign_in_provider == 'password'
+            || (
+              request.auth.token.firebase.sign_in_provider == 'google.com'
+              && request.auth.token.get('email_verified', false) == true
+            )
+          );
+      }
+
+      function getClientAccountDoc(uid) {
+        return get(/databases/$(database)/documents/clientAccounts/$(uid));
+      }
+
+      function isValidActiveClientAccountDoc(uid) {
+        return getClientAccountDoc(uid).data.uid == uid
+          && getClientAccountDoc(uid).data.role == 'client'
+          && getClientAccountDoc(uid).data.status == 'active'
+          && getClientAccountDoc(uid).data.customerId is string
+          && getClientAccountDoc(uid).data.customerId.size() >= 1;
+      }
+
+      function isActiveClient() {
+        return hasEligibleClientToken()
+          && !isAnyStaffProfile()
+          && isValidActiveClientAccountDoc(request.auth.uid);
+      }
+
+      function isValidSha256Hex(value) {
+        return value is string && value.matches('^[0-9a-f]{64}$');
+      }
+
+      function isBookingEligibleForReviewInvitation(bookingId) {
+        let booking = get(/databases/$(database)/documents/bookings/$(bookingId));
+        return booking != null
+          && booking.data.sessionStatus == 'completed'
+          && booking.data.actualCompletedAt is timestamp
+          && booking.data.deliveryMode == 'studio'
+          && booking.data.customerId is string
+          && booking.data.customerId.size() >= 1;
+      }
+
       allow get: if isActiveStaff()
         || (
           resource != null
@@ -3960,7 +4385,6 @@ service cloud.firestore {
             && isValidReviewInvitationPublicSubmitUpdate(request.resource.data, resource.data, tokenHash)
           )
         );
-
 
       function isValidReviewInvitationShape(data) {
         return data.size() == 13
@@ -4029,6 +4453,20 @@ service cloud.firestore {
     }
 
     match /reviewInvitationIndexes/{bookingId} {
+      function isValidSha256Hex(value) {
+        return value is string && value.matches('^[0-9a-f]{64}$');
+      }
+
+      function isBookingEligibleForReviewInvitation(bookingId) {
+        let booking = get(/databases/$(database)/documents/bookings/$(bookingId));
+        return booking != null
+          && booking.data.sessionStatus == 'completed'
+          && booking.data.actualCompletedAt is timestamp
+          && booking.data.deliveryMode == 'studio'
+          && booking.data.customerId is string
+          && booking.data.customerId.size() >= 1;
+      }
+
       allow read: if isActiveStaff();
 
       allow create, update: if isActiveStaff()
@@ -4038,7 +4476,6 @@ service cloud.firestore {
         && isBookingEligibleForReviewInvitation(bookingId)
         && !exists(/databases/$(database)/documents/customerReviews/$(bookingId))
         && isValidInvitationIndexTargetAfter(bookingId, request.resource.data.activeInvitationId);
-
 
       function isValidInvitationIndexTargetAfter(bookingId, invId) {
         let invAfter = getAfter(/databases/$(database)/documents/reviewInvitations/$(invId));
@@ -4061,6 +4498,47 @@ service cloud.firestore {
     }
 
     match /customerReviews/{bookingId} {
+      function isAnyStaffProfile() {
+        return request.auth != null
+          && exists(/databases/$(database)/documents/staffProfiles/$(request.auth.uid));
+      }
+
+      function hasEligibleClientToken() {
+        return request.auth != null
+          && ('firebase' in request.auth.token)
+          && request.auth.token.get('email', null) is string
+          && request.auth.token.email.size() > 0
+          && (
+            request.auth.token.firebase.sign_in_provider == 'password'
+            || (
+              request.auth.token.firebase.sign_in_provider == 'google.com'
+              && request.auth.token.get('email_verified', false) == true
+            )
+          );
+      }
+
+      function getClientAccountDoc(uid) {
+        return get(/databases/$(database)/documents/clientAccounts/$(uid));
+      }
+
+      function isValidActiveClientAccountDoc(uid) {
+        return getClientAccountDoc(uid).data.uid == uid
+          && getClientAccountDoc(uid).data.role == 'client'
+          && getClientAccountDoc(uid).data.status == 'active'
+          && getClientAccountDoc(uid).data.customerId is string
+          && getClientAccountDoc(uid).data.customerId.size() >= 1;
+      }
+
+      function isActiveClient() {
+        return hasEligibleClientToken()
+          && !isAnyStaffProfile()
+          && isValidActiveClientAccountDoc(request.auth.uid);
+      }
+
+      function isValidSha256Hex(value) {
+        return value is string && value.matches('^[0-9a-f]{64}$');
+      }
+
       allow get, list: if isActiveStaff()
         || (resource != null && resource.data.status == 'published');
 
@@ -4180,6 +4658,21 @@ service cloud.firestore {
     // =========================================================================
 
     match /customerEmailIndex/{normalizedEmail} {
+      function isAnyStaffProfile() {
+        return request.auth != null
+          && exists(/databases/$(database)/documents/staffProfiles/$(request.auth.uid));
+      }
+
+      function isValidNormalizedEmail(value) {
+        return value is string
+          && value.size() <= 254
+          && value.matches('^[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}$');
+      }
+
+      function normalizedAuthEmail() {
+        return request.auth.token.email.trim().lower();
+      }
+
       allow get: if isActiveStaff()
         || (
           hasVerifiedGoogleEmail()
@@ -4234,33 +4727,86 @@ service cloud.firestore {
     // Owner-reviewed legacy linking is one-way: an active isolated Client account
     // may be attached to one explicitly selected, currently unclaimed CRM Customer.
     // The old synthetic link/profile are intentionally preserved as inert history.
-    function isClientIdentityLinkAuditId(uid, customerId) {
-      return 'link_' + uid + '_' + customerId;
-    }
-
-    function isOwnerReviewedIdentityBindingAfter(uid, customerId) {
-      let accountAfter = getAfter(/databases/$(database)/documents/clientAccounts/$(uid));
-      let linkAfter = getAfter(/databases/$(database)/documents/clientCustomerLinks/$(customerId));
-      let profileAfter = getAfter(/databases/$(database)/documents/clientProfiles/$(customerId));
-      let auditAfter = getAfter(/databases/$(database)/documents/clientIdentityLinkAudits/$(isClientIdentityLinkAuditId(uid, customerId)));
-      return accountAfter != null
-        && linkAfter != null
-        && profileAfter != null
-        && auditAfter != null
-        && accountAfter.data.customerId == customerId
-        && accountAfter.data.profileSource == 'linked_customer'
-        && linkAfter.data.ownerUid == uid
-        && linkAfter.data.profileSource == 'linked_customer'
-        && profileAfter.data.ownerUid == uid
-        && profileAfter.data.profileSource == 'linked_customer'
-        && auditAfter.data.operationId == isClientIdentityLinkAuditId(uid, customerId)
-        && auditAfter.data.action == 'owner_reviewed_legacy_link'
-        && auditAfter.data.clientUid == uid
-        && auditAfter.data.toCustomerId == customerId
-        && auditAfter.data.reviewedAt == request.time;
-    }
 
     match /clientAccounts/{uid} {
+      function isAnyStaffProfile() {
+        return request.auth != null
+          && exists(/databases/$(database)/documents/staffProfiles/$(request.auth.uid));
+      }
+
+      function isValidNormalizedEmail(value) {
+        return value is string
+          && value.size() <= 254
+          && value.matches('^[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}$');
+      }
+
+      function hasEligibleClientToken() {
+        return request.auth != null
+          && ('firebase' in request.auth.token)
+          && request.auth.token.get('email', null) is string
+          && request.auth.token.email.size() > 0
+          && (
+            request.auth.token.firebase.sign_in_provider == 'password'
+            || (
+              request.auth.token.firebase.sign_in_provider == 'google.com'
+              && request.auth.token.get('email_verified', false) == true
+            )
+          );
+      }
+
+      function hasEligibleClientAuth() {
+        return hasEligibleClientToken()
+          && isValidNormalizedEmail(normalizedAuthEmail());
+      }
+
+      function normalizedAuthEmail() {
+        return request.auth.token.email.trim().lower();
+      }
+
+      function getClientAccountDoc(uid) {
+        return get(/databases/$(database)/documents/clientAccounts/$(uid));
+      }
+
+      function isValidActiveClientAccountDoc(uid) {
+        return getClientAccountDoc(uid).data.uid == uid
+          && getClientAccountDoc(uid).data.role == 'client'
+          && getClientAccountDoc(uid).data.status == 'active'
+          && getClientAccountDoc(uid).data.customerId is string
+          && getClientAccountDoc(uid).data.customerId.size() >= 1;
+      }
+
+      function isActiveClient() {
+        return hasEligibleClientToken()
+          && !isAnyStaffProfile()
+          && isValidActiveClientAccountDoc(request.auth.uid);
+      }
+
+      function isClientIdentityLinkAuditId(uid, customerId) {
+        return 'link_' + uid + '_' + customerId;
+      }
+
+      function isOwnerReviewedIdentityBindingAfter(uid, customerId) {
+        let accountAfter = getAfter(/databases/$(database)/documents/clientAccounts/$(uid));
+        let linkAfter = getAfter(/databases/$(database)/documents/clientCustomerLinks/$(customerId));
+        let profileAfter = getAfter(/databases/$(database)/documents/clientProfiles/$(customerId));
+        let auditAfter = getAfter(/databases/$(database)/documents/clientIdentityLinkAudits/$(isClientIdentityLinkAuditId(uid, customerId)));
+        return accountAfter != null
+          && linkAfter != null
+          && profileAfter != null
+          && auditAfter != null
+          && accountAfter.data.customerId == customerId
+          && accountAfter.data.profileSource == 'linked_customer'
+          && linkAfter.data.ownerUid == uid
+          && linkAfter.data.profileSource == 'linked_customer'
+          && profileAfter.data.ownerUid == uid
+          && profileAfter.data.profileSource == 'linked_customer'
+          && auditAfter.data.operationId == isClientIdentityLinkAuditId(uid, customerId)
+          && auditAfter.data.action == 'owner_reviewed_legacy_link'
+          && auditAfter.data.clientUid == uid
+          && auditAfter.data.toCustomerId == customerId
+          && auditAfter.data.reviewedAt == request.time;
+      }
+
       allow get: if isActiveOwner()
         || (request.auth != null && request.auth.uid == uid);
 
@@ -4395,6 +4941,103 @@ service cloud.firestore {
     }
 
     match /clientCustomerLinks/{customerId} {
+      function isAnyStaffProfile() {
+        return request.auth != null
+          && exists(/databases/$(database)/documents/staffProfiles/$(request.auth.uid));
+      }
+
+      function isValidNormalizedEmail(value) {
+        return value is string
+          && value.size() <= 254
+          && value.matches('^[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}$');
+      }
+
+      function hasEligibleClientToken() {
+        return request.auth != null
+          && ('firebase' in request.auth.token)
+          && request.auth.token.get('email', null) is string
+          && request.auth.token.email.size() > 0
+          && (
+            request.auth.token.firebase.sign_in_provider == 'password'
+            || (
+              request.auth.token.firebase.sign_in_provider == 'google.com'
+              && request.auth.token.get('email_verified', false) == true
+            )
+          );
+      }
+
+      function hasEligibleClientAuth() {
+        return hasEligibleClientToken()
+          && isValidNormalizedEmail(normalizedAuthEmail());
+      }
+
+      function normalizedAuthEmail() {
+        return request.auth.token.email.trim().lower();
+      }
+
+      function getClientAccountDoc(uid) {
+        return get(/databases/$(database)/documents/clientAccounts/$(uid));
+      }
+
+      function isValidActiveClientAccountDoc(uid) {
+        return getClientAccountDoc(uid).data.uid == uid
+          && getClientAccountDoc(uid).data.role == 'client'
+          && getClientAccountDoc(uid).data.status == 'active'
+          && getClientAccountDoc(uid).data.customerId is string
+          && getClientAccountDoc(uid).data.customerId.size() >= 1;
+      }
+
+      function isActiveClient() {
+        return hasEligibleClientToken()
+          && !isAnyStaffProfile()
+          && isValidActiveClientAccountDoc(request.auth.uid);
+      }
+
+      function isActiveClientCustomerMatchForClient(uid, customerId) {
+        return getClientAccountDoc(uid).data.profileSource in ['linked_customer', 'isolated_client_profile']
+          && getClientAccountDoc(uid).data.customerId == customerId
+          && get(/databases/$(database)/documents/clientCustomerLinks/$(customerId)).data.ownerUid == uid
+          && get(/databases/$(database)/documents/clientCustomerLinks/$(customerId)).data.profileSource
+            == getClientAccountDoc(uid).data.profileSource
+          && (
+            getClientAccountDoc(uid).data.profileSource == 'linked_customer'
+            || customerId == ('client_' + uid)
+          );
+      }
+
+      function isClientOwnerOfCustomer(customerId) {
+        return isActiveClient()
+          && customerId is string
+          && customerId.size() >= 1
+          && isActiveClientCustomerMatchForClient(request.auth.uid, customerId);
+      }
+
+      function isClientIdentityLinkAuditId(uid, customerId) {
+        return 'link_' + uid + '_' + customerId;
+      }
+
+      function isOwnerReviewedIdentityBindingAfter(uid, customerId) {
+        let accountAfter = getAfter(/databases/$(database)/documents/clientAccounts/$(uid));
+        let linkAfter = getAfter(/databases/$(database)/documents/clientCustomerLinks/$(customerId));
+        let profileAfter = getAfter(/databases/$(database)/documents/clientProfiles/$(customerId));
+        let auditAfter = getAfter(/databases/$(database)/documents/clientIdentityLinkAudits/$(isClientIdentityLinkAuditId(uid, customerId)));
+        return accountAfter != null
+          && linkAfter != null
+          && profileAfter != null
+          && auditAfter != null
+          && accountAfter.data.customerId == customerId
+          && accountAfter.data.profileSource == 'linked_customer'
+          && linkAfter.data.ownerUid == uid
+          && linkAfter.data.profileSource == 'linked_customer'
+          && profileAfter.data.ownerUid == uid
+          && profileAfter.data.profileSource == 'linked_customer'
+          && auditAfter.data.operationId == isClientIdentityLinkAuditId(uid, customerId)
+          && auditAfter.data.action == 'owner_reviewed_legacy_link'
+          && auditAfter.data.clientUid == uid
+          && auditAfter.data.toCustomerId == customerId
+          && auditAfter.data.reviewedAt == request.time;
+      }
+
       allow get: if isActiveOwner()
         || isClientOwnerOfCustomer(customerId);
 
@@ -4465,6 +5108,103 @@ service cloud.firestore {
     }
 
     match /clientProfiles/{customerId} {
+      function isAnyStaffProfile() {
+        return request.auth != null
+          && exists(/databases/$(database)/documents/staffProfiles/$(request.auth.uid));
+      }
+
+      function isValidNormalizedEmail(value) {
+        return value is string
+          && value.size() <= 254
+          && value.matches('^[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}$');
+      }
+
+      function hasEligibleClientToken() {
+        return request.auth != null
+          && ('firebase' in request.auth.token)
+          && request.auth.token.get('email', null) is string
+          && request.auth.token.email.size() > 0
+          && (
+            request.auth.token.firebase.sign_in_provider == 'password'
+            || (
+              request.auth.token.firebase.sign_in_provider == 'google.com'
+              && request.auth.token.get('email_verified', false) == true
+            )
+          );
+      }
+
+      function hasEligibleClientAuth() {
+        return hasEligibleClientToken()
+          && isValidNormalizedEmail(normalizedAuthEmail());
+      }
+
+      function normalizedAuthEmail() {
+        return request.auth.token.email.trim().lower();
+      }
+
+      function getClientAccountDoc(uid) {
+        return get(/databases/$(database)/documents/clientAccounts/$(uid));
+      }
+
+      function isValidActiveClientAccountDoc(uid) {
+        return getClientAccountDoc(uid).data.uid == uid
+          && getClientAccountDoc(uid).data.role == 'client'
+          && getClientAccountDoc(uid).data.status == 'active'
+          && getClientAccountDoc(uid).data.customerId is string
+          && getClientAccountDoc(uid).data.customerId.size() >= 1;
+      }
+
+      function isActiveClient() {
+        return hasEligibleClientToken()
+          && !isAnyStaffProfile()
+          && isValidActiveClientAccountDoc(request.auth.uid);
+      }
+
+      function isActiveClientCustomerMatchForClient(uid, customerId) {
+        return getClientAccountDoc(uid).data.profileSource in ['linked_customer', 'isolated_client_profile']
+          && getClientAccountDoc(uid).data.customerId == customerId
+          && get(/databases/$(database)/documents/clientCustomerLinks/$(customerId)).data.ownerUid == uid
+          && get(/databases/$(database)/documents/clientCustomerLinks/$(customerId)).data.profileSource
+            == getClientAccountDoc(uid).data.profileSource
+          && (
+            getClientAccountDoc(uid).data.profileSource == 'linked_customer'
+            || customerId == ('client_' + uid)
+          );
+      }
+
+      function isClientOwnerOfCustomer(customerId) {
+        return isActiveClient()
+          && customerId is string
+          && customerId.size() >= 1
+          && isActiveClientCustomerMatchForClient(request.auth.uid, customerId);
+      }
+
+      function isClientIdentityLinkAuditId(uid, customerId) {
+        return 'link_' + uid + '_' + customerId;
+      }
+
+      function isOwnerReviewedIdentityBindingAfter(uid, customerId) {
+        let accountAfter = getAfter(/databases/$(database)/documents/clientAccounts/$(uid));
+        let linkAfter = getAfter(/databases/$(database)/documents/clientCustomerLinks/$(customerId));
+        let profileAfter = getAfter(/databases/$(database)/documents/clientProfiles/$(customerId));
+        let auditAfter = getAfter(/databases/$(database)/documents/clientIdentityLinkAudits/$(isClientIdentityLinkAuditId(uid, customerId)));
+        return accountAfter != null
+          && linkAfter != null
+          && profileAfter != null
+          && auditAfter != null
+          && accountAfter.data.customerId == customerId
+          && accountAfter.data.profileSource == 'linked_customer'
+          && linkAfter.data.ownerUid == uid
+          && linkAfter.data.profileSource == 'linked_customer'
+          && profileAfter.data.ownerUid == uid
+          && profileAfter.data.profileSource == 'linked_customer'
+          && auditAfter.data.operationId == isClientIdentityLinkAuditId(uid, customerId)
+          && auditAfter.data.action == 'owner_reviewed_legacy_link'
+          && auditAfter.data.clientUid == uid
+          && auditAfter.data.toCustomerId == customerId
+          && auditAfter.data.reviewedAt == request.time;
+      }
+
       allow get: if isActiveStaff()
         || isClientOwnerOfCustomer(customerId);
 
@@ -4545,7 +5285,6 @@ service cloud.firestore {
           )
         );
 
-
       function isValidClientProfileMutableFields(data) {
         return data.displayName is string
           && data.displayName.trim().size() >= 1
@@ -4578,6 +5317,10 @@ service cloud.firestore {
 
     // Append-only audit log. Owner can review history; no actor can rewrite or remove it.
     match /clientIdentityLinkAudits/{operationId} {
+      function isClientIdentityLinkAuditId(uid, customerId) {
+        return 'link_' + uid + '_' + customerId;
+      }
+
       allow get, list: if isActiveOwner();
 
       allow create: if isActiveOwner()
@@ -4677,6 +5420,16 @@ service cloud.firestore {
     // Factory Reset may delete only top-level documents in the explicit operational manifest.
     // Exact two-segment matching intentionally excludes arbitrary nested paths.
     match /{factoryResetCollection}/{factoryResetDocumentId} {
+      function isFactoryResetRunning() {
+        return get(/databases/$(database)/documents/systemOperations/factoryReset).data.status == 'running'
+          && get(/databases/$(database)/documents/systemOperations/factoryReset).data.operationId is string
+          && get(/databases/$(database)/documents/systemOperations/factoryReset).data.operationId.size() >= 8;
+      }
+
+      function canFactoryResetDelete() {
+        return isActiveOwner() && isFactoryResetRunning();
+      }
+
       allow delete: if factoryResetCollection in [
         'publicBookingRequests',
         'clientReservations',
@@ -4705,7 +5458,6 @@ service cloud.firestore {
         'bookings'
       ] && canFactoryResetDelete();
     }
-
 
   }
 }
