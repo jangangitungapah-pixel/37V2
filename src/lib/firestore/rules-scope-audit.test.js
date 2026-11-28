@@ -99,9 +99,9 @@ service cloud.firestore {
     const report = analyzeFirestoreRulesScope(rulesSource);
 
     expect(report.metrics.lfNormalizedUtf8Bytes).toBeLessThan(262144);
-    expect(report.metrics.collectionLevelMatchCount).toBe(43);
+    expect(report.metrics.collectionLevelMatchCount).toBe(44);
     expect(report.metrics.nestedMatchCount).toBe(4);
-    expect(report.metrics.totalMatchesExcludingRoot).toBe(47);
+    expect(report.metrics.totalMatchesExcludingRoot).toBe(48);
     expect(report.metrics.rootHelpersCount).toBe(28);
     // Includes the restored inventory archive predicate required by inventory rules.
     expect(report.metrics.localizedHelpersCount).toBe(173);
