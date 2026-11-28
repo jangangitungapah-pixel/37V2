@@ -130,7 +130,7 @@ All checks ran locally after final code, rules, scope-localization, and test edi
 - Repeated auth/reset helper accesses were simplified, while positive document field checks remain fail-closed. The explicit null guard in `isFactoryResetLocked()` was restored intentionally.
 - Added a Rules Emulator regression for `/bookings/reset_guard/unlistedSubcollection/unlisted_doc`; Owner deletion must return `403` even while reset is running.
 ### Latest Match-Local Helper Graph Remediation (2026-11-29)
-- **Rules source commit:** `cb5ec28704c9a71bde5accb7333caed3dd119184`; subsequent scope-audit test commit: `c5cd8500812baaeb07caa6025e7e0c319a903939`; latest branch tip after documentation updates: `13fec5d4d9ba41439b5c356f27ef399fbecb0ed1`.
+- **Rules source commit:** `cb5ec28704c9a71bde5accb7333caed3dd119184`; subsequent scope-audit test commit: `c5cd8500812baaeb07caa6025e7e0c319a903939`.
 - Kept only three cross-collection helpers at documents root: `isActiveStaff`, `isActiveOwner`, and `isFactoryResetLocked`.
 - Moved the other 25 root helpers into the collection match scopes that consume them. This creates 121 localized declarations across 23 collection match scopes; original predicate bodies are preserved. This is scope placement, not a policy relaxation.
 - Structural inventory: **297 total helper declarations = 3 root + 294 localized**, with 44 collection-level and 4 nested matches. The code-side structural preflight found zero unresolved helper references and zero duplicate declarations within the same match scope. The repository Vitest audit was updated to assert these counts.
