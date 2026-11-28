@@ -289,6 +289,17 @@ All `171` helpers below moved from root (`/databases/{database}/documents`) into
 
 ---
 
+### Latest Owner Deploy Attempt — Confirmed Follow-Up (2026-11-28)
+
+- The latest full deploy after AST optimization still returned HTTP 409 for the existing `projects/studio37classic/releases/cloud.firestore` release.
+- The compiler warning `Invalid function name: isInventoryCanArchive` was confirmed: the reference remained in `isValidInventoryArchiveOrReactivateUpdate`, but the helper declaration was removed.
+- The original inventory archive invariant has been restored in the remediation follow-up: consumable on-hand quantity must be zero; equipment available, maintenance, and damaged quantities must be zero (retired quantity may remain); Staff may archive, only Owner may reactivate.
+- A real Emulator regression case was added for active-stock archive denial, Staff archive with retired-only equipment, Staff reactivation denial, and Owner reactivation approval. Execution is pending.
+- Production compiled executable size after AST optimization remains **NOT MEASURED**. Do not interpret source-byte reduction, AST proxies, scope audit, or Emulator pass as confirmation of backend compiled-size acceptance.
+- Retry a controlled Rules-only production deploy only after current gates pass; preserve the currently active production release if Firebase again rejects the compiled executable.
+
+---
+
 ## 7. Automated Guardrail & Verification Evidence
 
 - **Scope Audit Tooling:** `scripts/audit-firestore-rules-scope.mjs` (`npm run audit:rules:scope`) lexes comments/strings/map literals accurately, builds the transitive call graph, checks wildcards against ancestor bindings, and enforces `localizableRootCandidatesCount === 0`, `unusedHelpersCount === 0`, and `0` scope/wildcard errors. Covered by Vitest in `src/lib/firestore/rules-scope-audit.test.js`.

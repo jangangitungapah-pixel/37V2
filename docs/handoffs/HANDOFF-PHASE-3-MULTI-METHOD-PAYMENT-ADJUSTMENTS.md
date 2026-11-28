@@ -98,6 +98,16 @@ All checks ran locally after final code, rules, scope-localization, and test edi
 
 ---
 
+## 5. Latest Owner Deploy Attempt & Remediation Follow-Up (2026-11-28)
+
+- The Owner attempted another full `firebase deploy` after AST optimization. The CLI still returned HTTP 409 for the existing `cloud.firestore` release.
+- New compiler warning: `isInventoryCanArchive` is referenced by `isValidInventoryArchiveOrReactivateUpdate` but its declaration was dropped during AST refactoring. This is a real inventory archive/reactivation regression.
+- Restored the legacy helper semantics in the Phase 3 Rules source: consumable archive requires `onHandQuantity == 0`; equipment archive requires `availableQuantity == 0`, `maintenanceQuantity == 0`, and `damagedQuantity == 0`; retired quantity may remain. Staff may archive; only Owner may reactivate.
+- Added a real Firestore Rules Emulator regression case for active-stock archive denial, Staff archive with retired-only equipment, Staff reactivation denial, and Owner reactivation approval. The new case is pending execution on the Owner's local checkout.
+- The optimized Rules backend compiled executable size remains unmeasured. Source size, local AST proxies, and emulator passes do not prove Firebase's 256,000-byte production compiled executable limit.
+
+---
+
 ## 5. Non-Executed / Out-of-Scope Actions & Owner Next Step
 
 - **NOT EXECUTED (strict boundaries preserved):**

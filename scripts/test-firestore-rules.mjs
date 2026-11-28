@@ -10256,6 +10256,114 @@ async function runTests() {
   });
   assert.equal(clientAuthReviewSubmit.status, 200, `Authenticated active Client review submit failed: ${JSON.stringify(clientAuthReviewSubmit.body)}`);
 
+  // Inventory archive regression: usable stock blocks archiving; retired-only equipment may be archived.
+  // Staff can archive but only Owner can reactivate.
+  const seedArchiveEquipment = async ({ itemId, itemCode, stock }) => {
+    await adminSetDoc(`inventoryItems/${itemId}`, {
+      itemCode,
+      normalizedCode: itemCode.toLowerCase(),
+      name: 'Archive Regression Equipment',
+      normalizedName: 'archive regression equipment',
+      itemType: 'equipment',
+      categoryId: 'other',
+      categoryLabel: 'Other',
+      unit: 'pcs',
+      customUnitLabel: '',
+      locationId: 'storage',
+      locationLabel: 'Storage',
+      brand: '',
+      model: '',
+      notes: '',
+      minimumStockQuantity: 0,
+      minimumAvailableQuantity: 0,
+      lastMaintenanceDate: null,
+      nextMaintenanceDate: null,
+      maintenanceIntervalDays: null,
+      lowStock: false,
+      inMaintenance: stock.maintenanceQuantity > 0,
+      hasDamagedOrRetired: stock.damagedQuantity > 0 || stock.retiredQuantity > 0,
+      consumableStock: null,
+      equipmentStock: stock,
+      isActive: true,
+      lastMovementId: null,
+      lastMovementAt: null,
+      createdAt: SERVER_TS,
+      createdByUid: 'owner-1',
+      updatedAt: SERVER_TS,
+      updatedByUid: 'owner-1',
+      version: 1,
+    });
+  };
+  const archivePatch = async ({ itemId, token, actorUid, version }) => userRequest(
+    'PATCH',
+    `/inventoryItems/${itemId}`,
+    token,
+    {
+      fields: toFsFields({
+        isActive: false,
+        lowStock: false,
+        inMaintenance: false,
+        hasDamagedOrRetired: false,
+        updatedByUid: actorUid,
+        version,
+      }),
+      updateMask: {
+        fieldPaths: ['isActive', 'lowStock', 'inMaintenance', 'hasDamagedOrRetired', 'updatedAt', 'updatedByUid', 'version'],
+      },
+      updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+    },
+  );
+
+  await seedArchiveEquipment({
+    itemId: 'inv_p3_archive_blocked',
+    itemCode: 'INV-P3-BLOCK',
+    stock: { availableQuantity: 1, maintenanceQuantity: 0, damagedQuantity: 0, retiredQuantity: 0 },
+  });
+  const activeStockArchiveDenied = await archivePatch({
+    itemId: 'inv_p3_archive_blocked',
+    token: TOKEN_STAFF,
+    actorUid: 'staff-1',
+    version: 2,
+  });
+  assert.equal(activeStockArchiveDenied.status, 403, 'Inventory archive must be denied while usable equipment stock remains');
+
+  await seedArchiveEquipment({
+    itemId: 'inv_p3_archive_retired_only',
+    itemCode: 'INV-P3-RETIRED',
+    stock: { availableQuantity: 0, maintenanceQuantity: 0, damagedQuantity: 0, retiredQuantity: 3 },
+  });
+  const staffArchiveAllowed = await archivePatch({
+    itemId: 'inv_p3_archive_retired_only',
+    token: TOKEN_STAFF,
+    actorUid: 'staff-1',
+    version: 2,
+  });
+  assert.equal(staffArchiveAllowed.status, 200, `Staff archive with retired-only equipment stock failed: ${JSON.stringify(staffArchiveAllowed.body)}`);
+
+  const staffReactivateDenied = await userRequest(
+    'PATCH',
+    '/inventoryItems/inv_p3_archive_retired_only',
+    TOKEN_STAFF,
+    {
+      fields: toFsFields({ isActive: true, updatedByUid: 'staff-1', version: 3 }),
+      updateMask: { fieldPaths: ['isActive', 'updatedAt', 'updatedByUid', 'version'] },
+      updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+    },
+  );
+  assert.equal(staffReactivateDenied.status, 403, 'Staff must not reactivate archived inventory');
+
+  const ownerReactivateAllowed = await userRequest(
+    'PATCH',
+    '/inventoryItems/inv_p3_archive_retired_only',
+    TOKEN_OWNER,
+    {
+      fields: toFsFields({ isActive: true, updatedByUid: 'owner-1', version: 3 }),
+      updateMask: { fieldPaths: ['isActive', 'updatedAt', 'updatedByUid', 'version'] },
+      updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+    },
+  );
+  assert.equal(ownerReactivateAllowed.status, 200, `Owner reactivation failed: ${JSON.stringify(ownerReactivateAllowed.body)}`);
+
   // Factory Reset active running lock allows Owner to delete invoices/{id}/adjustments/{adjId} (before parent invoice)
   await adminSetDoc('systemOperations/factoryReset', {
     schemaVersion: 1,

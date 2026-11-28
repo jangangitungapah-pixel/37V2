@@ -2844,6 +2844,16 @@ service cloud.firestore {
           && ((reqData.locationId == resData.locationId && reqData.locationLabel == resData.locationLabel) || resData.lastMovementId == null);
       }
 
+      function isInventoryCanArchive(resData) {
+        return resData.itemType == 'consumable'
+          ? resData.consumableStock.onHandQuantity == 0
+          : (
+            resData.equipmentStock.availableQuantity == 0
+            && resData.equipmentStock.maintenanceQuantity == 0
+            && resData.equipmentStock.damagedQuantity == 0
+          );
+      }
+
       function isValidInventoryArchiveOrReactivateUpdate(reqData, resData) {
         return reqData.diff(resData).affectedKeys().hasOnly([
             'isActive', 'lowStock', 'inMaintenance', 'hasDamagedOrRetired',
