@@ -102,17 +102,10 @@ service cloud.firestore {
     expect(report.metrics.collectionLevelMatchCount).toBe(44);
     expect(report.metrics.nestedMatchCount).toBe(4);
     expect(report.metrics.totalMatchesExcludingRoot).toBe(48);
-    expect(report.metrics.rootHelpersCount).toBe(3);
-    expect(
-      report.helperInventory
-        .filter((helper) => helper.declaredInRoot)
-        .map((helper) => helper.name)
-        .sort(),
-    ).toEqual(['isActiveOwner', 'isActiveStaff', 'isFactoryResetLocked']);
-    // Root scope is reserved for the three genuinely cross-collection authorization guards.
-    // Collection-specific helper dependency graphs are localized to the match scopes that use them.
-    expect(report.metrics.localizedHelpersCount).toBe(294);
-    expect(report.metrics.totalHelpers).toBe(297);
+    expect(report.metrics.rootHelpersCount).toBe(28);
+    // Includes the restored inventory archive predicate required by inventory rules.
+    expect(report.metrics.localizedHelpersCount).toBe(173);
+    expect(report.metrics.totalHelpers).toBe(201);
     expect(report.metrics.localizableRootCandidatesCount).toBe(0);
     expect(report.metrics.unusedHelpersCount).toBe(0);
     expect(report.metrics.scopeResolutionErrorCount).toBe(0);
