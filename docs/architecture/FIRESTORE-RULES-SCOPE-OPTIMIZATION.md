@@ -5,7 +5,7 @@
 **Branch:** `feature/phase-3-multi-method-payments-staff-cash-adjustments`  
 **Starting Remediation Commit:** `47c3a5ed56316a3a312bb91704bb5ae918bf7a6d` (`feat(phase3): implement multi-method payments, staff cash desk & invoice adjustments`)  
 **Base Accepted Phase 2 SHA:** `d9125b9446b53871f062f2f0d5b37ab6db73b1b3`  
-**Deployment Status:** Local branch remediation only — NO Firebase production deploy, release mutation, index/hosting deploy, or data backfill executed.
+**Latest Deployment Status (2026-11-28 UTC):** The Owner ran a full `firebase deploy`: Firestore indexes and Hosting (18 files) succeeded; Firestore Rules activation failed. Candidate Ruleset `63ad1405-9b1b-4b44-8298-433317866503` was created, but release PATCH was rejected at `286,267` compiled bytes and the CLI fallback POST returned `409 ALREADY_EXISTS`. No successful Rules release activation was reported. The latest helper-localization source change described below has NOT been deployed.
 
 ---
 
@@ -340,3 +340,35 @@ All `171` helpers below moved from root (`/databases/{database}/documents`) into
   - `npm run build`: **PASS** — `4277` modules transformed in `14.54s`; known Vite large-chunk warning remains non-fatal.
   - Overall `npm run verify:phase3`: **PASS, 4/4 stages**; log `D:\PROJECT VS\37V2\logs\phase3\phase3-gates-2026-11-28T17-04-27-269Z.txt`.
   - At that tested HEAD the Rules source was `209,123` LF-normalized UTF-8 bytes. This complete 4/4 PASS predates the Factory Reset authorization centralization; it does not validate the current HEAD. The later owner Rules-only deploy measured `286,492` compiled executable bytes and was rejected.
+
+
+---
+
+## 8. Latest Remediation — Match-Local Helper Graphs (2026-11-29)
+
+### Why this pass exists
+The prior source-size and AST simplifications still left root-scope helper declarations inherited by every child collection match. Firebase's current Security Rules documentation explicitly recommends localizing collection-specific helpers because root-scope functions are visible in every descendant match and can contribute to compiled-size pressure. The current source had 28 functions declared at `/databases/{database}/documents`, although most of those helpers were only needed by a small subset of collection branches.
+
+### Change applied to the source
+- Kept only three genuinely cross-collection guards at the documents root: `isActiveStaff`, `isActiveOwner`, and `isFactoryResetLocked`.
+- Moved the other **25 root helper definitions** into the top-level collection match scopes that transitively consume them.
+- Created **121 localized helper declarations across 23 collection match scopes**. The copies preserve the original helper bodies; this is a scope-placement change, not a rewrite of authorization predicates.
+- The resulting structural inventory is **297 helper declarations: 3 root + 294 localized**, across 44 top-level collection matches and 4 nested subcollection matches.
+- Structural preflight on the fetched source found no unresolved helper calls and no duplicate helper names within the same match scope. The repository's strict Vitest audit was updated to assert exactly three root helpers and the new 294/297 counts; that test has not yet been run locally on this commit.
+
+### Latest source and production evidence
+- Rules source blob SHA: `8552a4da1d4e52ba83237e567a2ecd3ee89a261b`.
+- Latest source size: **239,950 LF-normalized UTF-8 bytes**; estimated Windows CRLF checkout size **245,413 bytes**, both below the 262,144-byte source-text ceiling.
+- Latest rules-source commit: `cb5ec28704c9a71bde5accb7333caed3dd119184`. The scope-audit test update followed in commit `c5cd8500812baaeb07caa6025e7e0c319a903939`.
+- The last backend compiled-size measurement before this change was **286,267 bytes**, rejected with HTTP 400. The rejected candidate Ruleset was `63ad1405-9b1b-4b44-8298-433317866503`. To meet the strict backend ceiling, the next compiled result must be **255,999 bytes or lower**, i.e. at least **30,268 bytes** below that previous measurement.
+- The new source has **not** been compiled by Firebase's backend yet. Do not infer a compiled-size reduction from source helper counts alone.
+
+### Required local verification and deploy boundary
+1. Pull the branch and run `npm run verify:phase3`. This exact source revision has not yet passed lint, Vitest, the Firestore Rules Emulator suite, or the production build.
+2. Only if all four stages pass, run the controlled Rules-only command:
+   `firebase deploy --only firestore:rules --project studio37classic --debug`.
+3. Do not run a full `firebase deploy` during this remediation. The latest full deploy already changed Hosting and indexes successfully; the outstanding issue is Rules activation only.
+4. If the backend still rejects the compiled size, record the new exact compiled byte count and rejected Ruleset ID before attempting another structural pass.
+
+### Production release status
+The last confirmed active Rules release remains the pre-Phase-3 Ruleset `2ca8e80a-50ee-4a5d-8d6d-913d3c91cab9`. The failed 2026-11-28 PATCH did not activate candidate `63ad1405-9b1b-4b44-8298-433317866503`; the later HTTP 409 was the CLI fallback trying to create the already-existing `cloud.firestore` release. Hosting and indexes were successfully deployed by the Owner's full deploy, but no successful Firestore Rules activation was reported.
