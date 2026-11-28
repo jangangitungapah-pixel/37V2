@@ -364,11 +364,39 @@ The Owner ran npm run verify:phase3 at Git HEAD 328480ebef73f0089429ed9d9fa848b8
 - Restored firestore.rules exactly to the pre-experiment Factory Reset-hardening baseline (blob SHA 355c269baeb30281423b81e4bedff92fb4a3fab8, 209,201 LF-normalized UTF-8 bytes).
 - Restored src/lib/firestore/rules-scope-audit.test.js to the matching existing scope inventory (28 root + 173 localized = 201 helpers).
 - The rollback preserves the centralized Factory Reset delete allowlist, explicit nested delete rules, unlisted nested-path denial, and the restored null guard in isFactoryResetLocked(). It removes the copied helper declarations and restores the collection block layout required by the public availability source-contract test.
-- The rollback itself has **not yet been revalidated locally**. Pull the branch and rerun all 4 gates before further production Rules attempts.
+- The rollback source baseline was subsequently revalidated by the Owner at Git HEAD `a1f8a5878655d297b1b7fa8d97a6bb61dae737fe` on 2026-11-28. The complete Phase 3 gate passed 4/4; see Section 9 for the exact stage evidence. This gate validates the rollback baseline, not the later targeted helper-caching commits.
 
 ### Current working baseline and deployment boundary
-- Current Rules source size: **209,201 LF-normalized UTF-8 bytes**.
-- Previous backend measurement for this restored helper-scope baseline: **286,267 compiled bytes**, so it still exceeds the strict < 256,000 requirement by at least 30,268 bytes. The rollback fixes the regression; it does not solve the compiled-size incident.
-- Latest rejected Ruleset is d0b0c7f3-eb84-4255-a8af-52b014a465eb at 325,142 bytes. The last confirmed active production release remains 2ca8e80a-50ee-4a5d-8d6d-913d3c91cab9.
-- Hosting and Firestore indexes were successfully deployed by the Owner's earlier full deploy. Do not run full firebase deploy while continuing the Rules-only remediation.
-- Next source optimization must target measured expanded expression/predicate footprint without cloning shared helper graphs. Do not infer compiled-size savings from source bytes, helper counts, or source-layout changes; only the Firebase backend response establishes the compiled executable size.
+- The restored pre-optimization Rules source was **209,201 LF-normalized UTF-8 bytes** and had a measured Firebase compiled executable size of **286,267 bytes**. It therefore exceeded the strict < 256,000-byte backend limit by at least 30,268 bytes.
+- The current branch contains a targeted helper-caching candidate in commits `a3098fd9e329ab5dd0240b4a18bd588037f1b7a0` and `6a5724f8b11f3cc6a172a3a633a3e9e07980fef2`. These commits have **not yet been run through the local gates or measured by Firebase's production compiler**. The prior 286,267-byte measurement belongs to the pre-optimization source and must not be attributed to the new candidate.
+- The candidate preserves the staff/client role conditions, fail-closed behavior for missing profile/link documents, Factory Reset lock null guard, and the manifest-scoped top-level deletion boundary. Changes replace repeated snapshot reads and repeated token/audit-id expressions with local `let` bindings; no match scopes or allow clauses were moved.
+- Latest rejected Ruleset is `d0b0c7f3-eb84-4255-a8af-52b014a465eb` at 325,142 bytes. The last confirmed active production release remains `2ca8e80a-50ee-4a5d-8d6d-913d3c91cab9`.
+- Hosting and Firestore indexes were successfully deployed by the Owner's earlier full deploy. Do not run full `firebase deploy` while continuing the Rules-only remediation.
+- The candidate must first pass all four local gates. Only the Firebase backend response to a controlled Rules-only deployment can prove compiled-size compliance; source byte counts, helper call-graph estimates, and Emulator passes are not substitutes.
+
+
+---
+
+## 9. Rollback Gate Confirmation & Targeted Helper-Caching Candidate (2026-11-29)
+
+### Rollback baseline gate — PASS
+The Owner ran `npm run verify:phase3` from a clean working tree at Git HEAD `a1f8a5878655d297b1b7fa8d97a6bb61dae737fe` (2026-11-28 18:12:35Z):
+- ESLint: **PASS** (exit 0).
+- Vitest: **PASS** — 33/33 files, 273/273 tests.
+- Firestore Rules Emulator: **PASS** — all diagnostics passed, including Phase 3 Staff Cash Desk, Client Cash restriction, payment evidence, adjustments, Factory Reset manifest/nested-path protections, and identity-link coverage.
+- Production build: **PASS** — 4,277 modules transformed in 15.85s. A non-fatal large-chunk warning remains; the main JS chunk is approximately 3.72 MB.
+- Overall: **PASS, 4/4 stages**. Log: `D:\\PROJECT VS\\37V2\\logs\\phase3\\phase3-gates-2026-11-28T18-12-34-994Z.txt`.
+- This proves the rollback baseline fixed the prior static source-contract failure. It does not validate commits created after this gate.
+
+### Targeted optimization candidate after the gate
+The branch then received two commits:
+- `a3098fd9e329ab5dd0240b4a18bd588037f1b7a0` — reuse Firestore document snapshots and identity audit key inside six helpers.
+- `6a5724f8b11f3cc6a172a3a633a3e9e07980fef2` — cache the client auth token and Firebase provider map inside `hasEligibleClientToken()`.
+
+The exact helpers changed are `isActiveStaff`, `isActiveOwner`, `isValidActiveClientAccountDoc`, `isActiveClientCustomerMatchForClient`, `isFactoryResetRunning`, `isOwnerReviewedIdentityBindingAfter`, and `hasEligibleClientToken`. The changes use local `let` bindings to avoid repeating identical `get()` / `getAfter()` expressions. No match block, allow condition, collection allowlist, or nested delete rule was moved or broadened.
+
+### Current gate and deployment status
+- Current branch HEAD: `6a5724f8b11f3cc6a172a3a633a3e9e07980fef2`.
+- The 4/4 gate above was run on parent baseline `a1f8a587...`, before the helper-caching commits. Re-run all four gates on the current HEAD before any deployment attempt.
+- The previous Firebase measurement of 286,267 compiled bytes applies only to the pre-optimization 209,201-byte Rules source. The current candidate's compiled size is **NOT MEASURED**.
+- Do not deploy until the current HEAD passes the complete local gate. Then, and only then, use a controlled `firebase deploy --only firestore:rules --project studio37classic --debug` to obtain the backend measurement. Do not run full `firebase deploy`.
