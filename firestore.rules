@@ -123,8 +123,8 @@ service cloud.firestore {
     }
 
       function isFactoryResetLocked() {
-        return get(/databases/$(database)/documents/systemOperations/factoryReset).data.status
-          in ['running', 'paused', 'failed'];
+        let op = get(/databases/$(database)/documents/systemOperations/factoryReset);
+        return op != null && op.data.status in ['running', 'paused', 'failed'];
       }
 
     function isFactoryResetRunning() {
