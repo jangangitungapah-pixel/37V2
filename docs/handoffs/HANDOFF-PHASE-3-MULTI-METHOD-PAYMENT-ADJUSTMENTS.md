@@ -130,7 +130,7 @@ All checks ran locally after final code, rules, scope-localization, and test edi
 - Repeated auth/reset helper accesses were simplified, while positive document field checks remain fail-closed. The explicit null guard in `isFactoryResetLocked()` was restored intentionally.
 - Added a Rules Emulator regression for `/bookings/reset_guard/unlistedSubcollection/unlisted_doc`; Owner deletion must return `403` even while reset is running.
 ### Latest Match-Local Helper Graph Remediation (2026-11-29)
-- **Rules source commit:** `cb5ec28704c9a71bde5accb7333caed3dd119184`; subsequent scope-audit test commit: `c5cd8500812baaeb07caa6025e7e0c319a903939`.
+- **Rules source commit:** `cb5ec28704c9a71bde5accb7333caed3dd119184`; subsequent scope-audit test commit: `c5cd8500812baaeb07caa6025e7e0c319a903939`; latest branch tip after documentation updates: `13fec5d4d9ba41439b5c356f27ef399fbecb0ed1`.
 - Kept only three cross-collection helpers at documents root: `isActiveStaff`, `isActiveOwner`, and `isFactoryResetLocked`.
 - Moved the other 25 root helpers into the collection match scopes that consume them. This creates 121 localized declarations across 23 collection match scopes; original predicate bodies are preserved. This is scope placement, not a policy relaxation.
 - Structural inventory: **297 total helper declarations = 3 root + 294 localized**, with 44 collection-level and 4 nested matches. The code-side structural preflight found zero unresolved helper references and zero duplicate declarations within the same match scope. The repository Vitest audit was updated to assert these counts.
@@ -140,14 +140,12 @@ All checks ran locally after final code, rules, scope-localization, and test edi
 
 ---
 
-## 5. Non-Executed / Out-of-Scope Actions & Owner Next Step
+## 5. Deployment History, Non-Executed Actions & Owner Next Step
 
 - **Executed / Not Executed (strict boundaries preserved):**
   - A Rules-only attempt created candidate Ruleset `d80a44bd-c404-47b3-8ecf-ed1a6b703767` and failed at 286,492 compiled bytes (earlier attempt).
   - On 2026-11-28 at 17:40 UTC, the Owner ran a full `firebase deploy`: Firestore indexes deployed successfully and Hosting deployed 18 files successfully. Firestore Rules failed. The Rules PATCH at 17:45 UTC was rejected at **286,267 compiled bytes**; the CLI fallback POST returned `409 ALREADY_EXISTS`. Candidate Ruleset `63ad1405-9b1b-4b44-8298-433317866503` was created but not activated.
   - **No successful Firestore Rules release activation was reported.** The last confirmed active Ruleset remains `2ca8e80a-50ee-4a5d-8d6d-913d3c91cab9`. Hosting and indexes have changed from the full deploy; do not repeat a full deploy during this Rules remediation.
   - No production data backfill, no production `clientReservations` migration, and no Factory Reset execution against live data.
-  - No production `clientReservations` migration/backfill.
-  - No Factory Reset execution against live data.
   - No merge into `main`, no PR opened, and no Phase 4 or Phase 5 code written.
 - **Recommended Owner Action:** In PowerShell, run `git status --short`, then `git pull --ff-only origin feature/phase-3-multi-method-payments-staff-cash-adjustments`, followed by `npm run verify:phase3`. If and only if all 4 gates pass, run `firebase deploy --only firestore:rules --project studio37classic --debug` and inspect the exact compiled byte count. Do not run full `firebase deploy`. Keep Phase 4 blocked until the latest Rules source passes the local gates and the backend accepts the Rules release.
