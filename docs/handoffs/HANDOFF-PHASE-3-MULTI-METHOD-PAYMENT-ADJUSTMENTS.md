@@ -141,7 +141,9 @@ All checks ran locally after final code, rules, scope-localization, and test edi
 - Conclusion: copying shared root helpers into multiple collection match scopes increased the backend compiled size and was rejected. This helper-localization experiment is rolled back; do not reuse it.
 - Rollback commit ebf8ce8634d1337512fef89b255dd75c194fdecc restored firestore.rules to blob 355c269baeb30281423b81e4bedff92fb4a3fab8 (209,201 LF-normalized UTF-8 bytes) and retained the Factory Reset manifest-scoped delete hardening and explicit null guard in isFactoryResetLocked().
 - Rollback commit 87b793f54516be8b5e7814a734b7c2a5a23cae7c restored src/lib/firestore/rules-scope-audit.test.js to the corresponding 28 root + 173 localized = 201 helper inventory, which also restores the public availability source-contract match layout.
-- **Current rollback has not yet been revalidated locally.** Previous backend measurement for this restored Rules source is still 286,267 compiled bytes, so compiled size remains unresolved. The last confirmed active production release remains 2ca8e80a-50ee-4a5d-8d6d-913d3c91cab9.
+- The Owner subsequently validated the rollback baseline at HEAD `a1f8a5878655d297b1b7fa8d97a6bb61dae737fe`: `npm run verify:phase3` passed **4/4** (lint PASS, 33/33 Vitest files and 273/273 tests PASS, real Firestore Rules Emulator PASS, production build PASS). Exact log: `logs/phase3/phase3-gates-2026-11-28T18-12-34-994Z.txt`. This gate predates the new helper-caching candidate described below.
+- Current source candidate is now at HEAD `6a5724f8b11f3cc6a172a3a633a3e9e07980fef2`, with helper-caching changes in commits `a3098fd9e329ab5dd0240b4a18bd588037f1b7a0` and `6a5724f8b11f3cc6a172a3a633a3e9e07980fef2`. These latest changes have not yet been locally gated or measured by Firebase's production compiler. The previous 286,267-byte measurement belongs to the pre-optimization source; the candidate compiled size is **NOT MEASURED**.
+- The last confirmed active production release remains `2ca8e80a-50ee-4a5d-8d6d-913d3c91cab9`.
 - Hosting and Firestore indexes were successfully deployed by the earlier full deploy. Do not repeat a full firebase deploy.
 
 
@@ -155,4 +157,20 @@ All checks ran locally after final code, rules, scope-localization, and test edi
   - **No successful Firestore Rules release activation was reported.** The last confirmed active Ruleset remains `2ca8e80a-50ee-4a5d-8d6d-913d3c91cab9`. Hosting and indexes have changed from the full deploy; do not repeat a full deploy during this Rules remediation.
   - No production data backfill, no production `clientReservations` migration, and no Factory Reset execution against live data.
   - No merge into `main`, no PR opened, and no Phase 4 or Phase 5 code written.
-- **Recommended Owner Action:** In PowerShell, run `git status --short`, then `git pull --ff-only origin feature/phase-3-multi-method-payments-staff-cash-adjustments`, followed by `npm run verify:phase3`. If and only if all 4 gates pass, run `firebase deploy --only firestore:rules --project studio37classic --debug` and inspect the exact compiled byte count. Do not run full `firebase deploy`. Keep Phase 4 blocked until the latest Rules source passes the local gates and the backend accepts the Rules release.
+- **Recommended Owner Action:** In PowerShell, run `git status --short`, then `git pull --ff-only origin feature/phase-3-multi-method-payments-staff-cash-adjustments`, followed by `npm run verify:phase3` on current HEAD `6a5724f8b11f3cc6a172a3a633a3e9e07980fef2`. Do not deploy if any gate fails. If all four gates pass, use only `firebase deploy --only firestore:rules --project studio37classic --debug` to measure this candidate's compiled executable size. Do not run full `firebase deploy`. Keep Phase 4 blocked until the backend accepts the Rules release.
+
+
+### 5.4. Rollback Revalidation & Helper-Caching Candidate (2026-11-29)
+
+The rollback baseline was validated successfully at HEAD `a1f8a5878655d297b1b7fa8d97a6bb61dae737fe`:
+- Lint: PASS.
+- Vitest: 33/33 files, 273/273 tests PASS.
+- Firestore Rules Emulator: PASS across all diagnostic suites.
+- Production build: PASS; 4,277 modules transformed, with a non-fatal large-chunk warning (main JS chunk about 3.72 MB).
+- Overall Phase 3 gate: **PASS 4/4**.
+
+After that gate, the current branch received:
+- `a3098fd9e329ab5dd0240b4a18bd588037f1b7a0`: local snapshot reuse in staff profile, client account/link, Factory Reset, and identity audit helpers.
+- `6a5724f8b11f3cc6a172a3a633a3e9e07980fef2`: local reuse of the auth token/provider map in `hasEligibleClientToken()`.
+
+These are source-level candidate optimizations only. They do not change match scopes or grant additional permissions by design, but must be verified by the Emulator on the latest HEAD. Firebase's compiled byte count has not been measured for this candidate. **Do not deploy until all 4 local gates pass on current HEAD.**
