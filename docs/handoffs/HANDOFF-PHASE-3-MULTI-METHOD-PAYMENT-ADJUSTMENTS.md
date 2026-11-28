@@ -111,7 +111,7 @@ All checks ran locally after final code, rules, scope-localization, and test edi
 
 - The latest owner-run `npm run verify:phase3` used Git HEAD `67fb050d58d8889f3a7187e404b669bd256cb73a`, with a clean working tree.
 - **ESLint:** `PASS` (`exit=0`).
-- **Vitest:** `PASS` — `33/33` test files and `273/273` tests (`48.49s)); includes the corrected scope-audit expectations (`173` localized helpers, `201` total with `28` root).
+- **Vitest:** `PASS` — `33/33` test files and `273/273` tests (`48.49s`); includes the corrected scope-audit expectations (`173` localized helpers, `201` total with `28` root).
 - **Real Firestore Rules Emulator:** `PASS` (`exit=0`); all suite assertions completed, including Phase 3 payment/evidence/adjustment/reset and the inventory archive/reactivation regression assertions.
 - **Production build:** `PASS` (`exit=0`); `4277` modules transformed in `14.54s`. Vite large-chunk warning remains non-fatal.
 - **Overall:** `4/4` stages passed; log `logs/phase3/phase3-gates-2026-11-28T17-04-27-269Z.txt`.
