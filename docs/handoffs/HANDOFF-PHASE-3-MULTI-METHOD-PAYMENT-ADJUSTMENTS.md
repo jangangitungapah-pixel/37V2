@@ -5,7 +5,7 @@
 **Phase:** `3` — Multi-Method Payment, Staff Cash & Price Adjustments  
 **Branch:** `feature/phase-3-multi-method-payments-staff-cash-adjustments`  
 **Base Accepted Phase 2 SHA:** `d9125b9446b53871f062f2f0d5b37ab6db73b1b3` (`feature/phase-2-offer-revisions-deposit-hold-engine`)  
-**Handoff Status:** **READY FOR OWNER REVIEW** (local implementation & verification complete; Owner acceptance pending; production deployment NOT authorized and NOT performed)  
+**Handoff Status:** **READY FOR LOCAL REVALIDATION** (latest Firestore Rules helper-localization change committed; lint/Vitest/Rules Emulator/build have NOT yet been rerun on this exact HEAD; Owner acceptance pending)  
 **Runtime Baseline Used:** Node `v26.13.0`, npm `11.20.0` (matches `package.json` `>=26.0.0`)
 
 ---
@@ -33,7 +33,7 @@ Phase 3 delivers the complete domain engine, transactional persistence, security
    - Updated `updateOrRescheduleBooking()` and `BookingFormDialog.jsx` so scope/duration price changes on an issued invoice atomically record an `/adjustments` document requiring a non-empty `pricingAdjustmentReason` (`3..300` chars) and preserving `financialSnapshot`, instead of overwriting invoice totals directly (`booking/invoice-not-issued-for-adjustment`, `booking/adjustment-reason-required`).
    - Added `isValidInvoiceDraftIssueUpdate` (`draft -> issued`) in `firestore.rules` + `issueDraftInvoice()` in `invoice-service.js`.
    - Updated `reviewInvitations.update` and `customerReviews.create` in `firestore.rules` to `(request.auth == null || isActiveClient())` so signed-in active Clients can submit post-session reviews.
-   - Optimized `firestore.rules` through two passes: first localizing helpers at `13beb82` (`244,017` LF bytes, which still compiled to `331,195` backend bytes because Firebase Rules inlines helpers per rule), and then applying AST/inlining & structural deduplication (`208,757` LF UTF-8 bytes / `213,460` Windows CRLF disk bytes; `28` root + `172` localized = `200` helpers; grouped AST tokens `gFn` down `-27.3%` from `75,041 -> 54,582`, per-operation `eFn` down `-20.9%` from `83,234 -> 65,856`) while staying within Firestore's 1,000-expression runtime budget without duplicating `FocusedPricingUpdate`.
+   - Historical AST/inlining pass reduced the Rules source to `208,757` LF bytes but did not establish an acceptable backend compiled size. A newer match-local helper-graph pass is recorded in Section 4 below; it is the current unverified source.
    - Extended Factory Reset v1 (`factory-reset-config.js`, `factory-reset-repository.js`, `factory-reset-service.js`, `FactoryResetResult.jsx`, `factory-reset.test.jsx`) to `29` manifest targets with `invoices_adjustments` (`order: 9.5`) deleted cleanly before parent `invoices`.
 
 ---
@@ -129,18 +129,25 @@ All checks ran locally after final code, rules, scope-localization, and test edi
 - The central Factory Reset rule allowlists only the 25 top-level collections in `FACTORY_RESET_DELETION_MANIFEST`; four explicit nested subcollection delete rules remain. It does not use a recursive wildcard. Existing Staff delete predicates remain on the three special collections with ordinary delete behavior.
 - Repeated auth/reset helper accesses were simplified, while positive document field checks remain fail-closed. The explicit null guard in `isFactoryResetLocked()` was restored intentionally.
 - Added a Rules Emulator regression for `/bookings/reset_guard/unlistedSubcollection/unlisted_doc`; Owner deletion must return `403` even while reset is running.
-- **Current branch HEAD at remediation commit:** `46d8e18cbb26712a4061710445aa4cbb01ba12f9` (documentation commits will advance HEAD).
-- **Verification status for this new source:** lint, Vitest, Rules Emulator, and production build are **PENDING**. The prior 4/4 PASS was on a pre-optimization HEAD and must not be carried forward as current validation.
-- Current `firestore.rules` source is `209,201` LF-normalized UTF-8 bytes. This does not demonstrate compiled executable improvement. A new production Rules-only compiler measurement is still required after local gates pass.
+### Latest Match-Local Helper Graph Remediation (2026-11-29)
+- **Rules source commit:** `cb5ec28704c9a71bde5accb7333caed3dd119184`; subsequent scope-audit test commit: `c5cd8500812baaeb07caa6025e7e0c319a903939`.
+- Kept only three cross-collection helpers at documents root: `isActiveStaff`, `isActiveOwner`, and `isFactoryResetLocked`.
+- Moved the other 25 root helpers into the collection match scopes that consume them. This creates 121 localized declarations across 23 collection match scopes; original predicate bodies are preserved. This is scope placement, not a policy relaxation.
+- Structural inventory: **297 total helper declarations = 3 root + 294 localized**, with 44 collection-level and 4 nested matches. The code-side structural preflight found zero unresolved helper references and zero duplicate declarations within the same match scope. The repository Vitest audit was updated to assert these counts.
+- Current `firestore.rules` source is **239,950 LF-normalized UTF-8 bytes** (estimated Windows CRLF checkout: 245,413 bytes), below the 262,144-byte source limit. This does NOT prove the backend compiled executable is below its separate limit.
+- **Current verification:** lint, Vitest, Rules Emulator, and production build are all **PENDING** for the exact latest branch tip. The prior 4/4 PASS predates the latest match-local helper graph change and is historical only.
+- **Latest backend compile failure before this change:** 286,267 bytes (must be at most 255,999; minimum required reduction 30,268 bytes), candidate Ruleset `63ad1405-9b1b-4b44-8298-433317866503`. The new source has not yet been submitted to the Firebase backend compiler.
 
 ---
 
 ## 5. Non-Executed / Out-of-Scope Actions & Owner Next Step
 
 - **Executed / Not Executed (strict boundaries preserved):**
-  - Executed one controlled `firebase deploy --only firestore:rules --project studio37classic --debug`; Firebase created rejected candidate Ruleset `d80a44bd-c404-47b3-8ecf-ed1a6b703767` but rejected release PATCH at 286,492 compiled bytes. No successful release activation was reported.
-  - No full deploy, no Indexes or Hosting deploy, no production release activation, and no production data backfill.
+  - A Rules-only attempt created candidate Ruleset `d80a44bd-c404-47b3-8ecf-ed1a6b703767` and failed at 286,492 compiled bytes (earlier attempt).
+  - On 2026-11-28 at 17:40 UTC, the Owner ran a full `firebase deploy`: Firestore indexes deployed successfully and Hosting deployed 18 files successfully. Firestore Rules failed. The Rules PATCH at 17:45 UTC was rejected at **286,267 compiled bytes**; the CLI fallback POST returned `409 ALREADY_EXISTS`. Candidate Ruleset `63ad1405-9b1b-4b44-8298-433317866503` was created but not activated.
+  - **No successful Firestore Rules release activation was reported.** The last confirmed active Ruleset remains `2ca8e80a-50ee-4a5d-8d6d-913d3c91cab9`. Hosting and indexes have changed from the full deploy; do not repeat a full deploy during this Rules remediation.
+  - No production data backfill, no production `clientReservations` migration, and no Factory Reset execution against live data.
   - No production `clientReservations` migration/backfill.
   - No Factory Reset execution against live data.
   - No merge into `main`, no PR opened, and no Phase 4 or Phase 5 code written.
-- **Recommended Owner Action:** Review the Phase 3 implementation and Firestore Rules scope optimization on `feature/phase-3-multi-method-payments-staff-cash-adjustments`; confirm Owner acceptance and separately authorize controlled Rules verification/publication (`compiled executable < 256,000 bytes`) before moving to Phase 4.
+- **Recommended Owner Action:** In PowerShell, run `git status --short`, then `git pull --ff-only origin feature/phase-3-multi-method-payments-staff-cash-adjustments`, followed by `npm run verify:phase3`. If and only if all 4 gates pass, run `firebase deploy --only firestore:rules --project studio37classic --debug` and inspect the exact compiled byte count. Do not run full `firebase deploy`. Keep Phase 4 blocked until the latest Rules source passes the local gates and the backend accepts the Rules release.
