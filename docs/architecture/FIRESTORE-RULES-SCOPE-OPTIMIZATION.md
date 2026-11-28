@@ -294,7 +294,7 @@ All `171` helpers below moved from root (`/databases/{database}/documents`) into
 - The latest full deploy after AST optimization still returned HTTP 409 for the existing `projects/studio37classic/releases/cloud.firestore` release.
 - The compiler warning `Invalid function name: isInventoryCanArchive` was confirmed: the reference remained in `isValidInventoryArchiveOrReactivateUpdate`, but the helper declaration was removed.
 - The original inventory archive invariant has been restored in the remediation follow-up: consumable on-hand quantity must be zero; equipment available, maintenance, and damaged quantities must be zero (retired quantity may remain); Staff may archive, only Owner may reactivate.
-- A real Emulator regression case was added for active-stock archive denial, Staff archive with retired-only equipment, Staff reactivation denial, and Owner reactivation approval. Execution is pending.
+- A real Emulator regression case was added for active-stock archive denial, Staff archive with retired-only equipment, Staff reactivation denial, and Owner reactivation approval. The latest local `npm run test:rules:diagnostics` run executed these assertions and completed successfully (`exit=0`).
 - Production compiled executable size after AST optimization remains **NOT MEASURED**. Do not interpret source-byte reduction, AST proxies, scope audit, or Emulator pass as confirmation of backend compiled-size acceptance.
 - Retry a controlled Rules-only production deploy only after current gates pass; preserve the currently active production release if Firebase again rejects the compiled executable.
 
@@ -303,11 +303,20 @@ All `171` helpers below moved from root (`/databases/{database}/documents`) into
 ## 7. Automated Guardrail & Verification Evidence
 
 - **Scope Audit Tooling:** `scripts/audit-firestore-rules-scope.mjs` (`npm run audit:rules:scope`) lexes comments/strings/map literals accurately, builds the transitive call graph, checks wildcards against ancestor bindings, and enforces `localizableRootCandidatesCount === 0`, `unusedHelpersCount === 0`, and `0` scope/wildcard errors. Covered by Vitest in `src/lib/firestore/rules-scope-audit.test.js`.
-- **Latest Post-Remediation Gate Results (Current Working Remediation):**
+- **Previous Complete Post-Remediation Gate (Before Inventory Helper Restoration):**
   - `git diff --check`: `exit=0`
-  - `npm run audit:rules:scope`: `PASS` (`exit=0`) — `208,757` LF bytes (`213,460` CRLF disk bytes), `28` root helpers, `172` localized helpers (`200` total), `0` localizable root candidates, `0` unused helpers, `0` scope/wildcard errors
-  - `npm run lint` (`eslint .`): `PASS` (`exit=0`)
-  - `npm run test:run` (`vitest run`): `PASS` (`exit=0`) — `33/33` test files, `273/273` tests passed (`53.18s`), including `rules-scope-audit.test.js` and `public-availability.test.jsx`
-  - `npm run test:rules:diagnostics` (Real Firestore Emulator `demo-studio37-rules`): `PASS` (`exit=0`, all 21 suites passed; log `D:\PROJECT VS\37V2\logs\firestore-rules\rules-diagnostics-2026-11-28T12-14-16-121Z.txt`)
-  - `npm run build` (`vite build`): `PASS` (`exit=0`, `4277` modules, `11.92s`)
-  - `npm run verify:phase3`: `PASS` (`4/4` stages; log `D:\PROJECT VS\37V2\logs\phase3\phase3-gates-2026-11-28T12-12-47-696Z.txt`)
+  - `npm run audit:rules:scope`: `PASS` — `208,757` LF bytes, `28` root helpers, `172` localized helpers (`200` total), zero scope/wildcard errors.
+  - `npm run lint`: `PASS`.
+  - `npm run test:run`: `PASS` — `33/33` test files and `273/273` tests.
+  - `npm run test:rules:diagnostics`: `PASS` — Real Firestore Emulator suite.
+  - `npm run build`: `PASS` — `4277` modules.
+  - `npm run verify:phase3`: `PASS` (`4/4` stages; log `D:\PROJECT VS\37V2\logs\phase3\phase3-gates-2026-11-28T12-12-47-696Z.txt`).
+
+- **Latest Local Gate Diagnostics (2026-11-28, 15:05–15:07 UTC):**
+  - `npm run lint`: `PASS`.
+  - `npm run test:run`: `FAIL` — `32/33` test files and `272/273` tests passed. The only failure was the strict scope-audit test expecting `172` localized helpers; the restored inventory helper makes the correct current count `173` (`201` total helpers with `28` root helpers). This was a stale test baseline, not a detected scope-resolution or inventory-rule failure.
+  - `npm run test:rules:diagnostics`: `PASS` — Real Firestore Emulator; Phase 3 Rules suite and inventory archive/reactivation regression assertions passed.
+  - `npm run build`: `PASS` — `4277` modules transformed in `16.44s`; Vite emitted its existing large-chunk warning.
+  - Overall diagnostic result: `3/4` stages passed; Vitest alone failed.
+  - Commit `d78590772acd47d43348a50f75607e15b5e0dacc` updates the audit fixture to `173` localized / `201` total helpers. The corrected Vitest baseline has **not yet been rerun**.
+  - Current restored Rules source is `209,123` LF-normalized UTF-8 bytes. Production compiled executable size remains **NOT MEASURED**.
