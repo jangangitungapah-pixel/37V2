@@ -107,15 +107,15 @@ All checks ran locally after final code, rules, scope-localization, and test edi
 - The optimized Rules backend compiled executable size remains unmeasured. Source size, local AST proxies, and emulator passes do not prove Firebase's 256,000-byte production compiled executable limit.
 
 
-### 5.1. Latest Local Gate Diagnostics & Corrected Audit Baseline (2026-11-28)
+### 5.1. Latest Local Gate Diagnostics — Corrected Run PASS (2026-11-28)
 
-- The latest owner-run gate was recorded at Git HEAD `a4813b0d0e49df8fa8fa1baef7d1a5eb6d18ff2d`, with a clean working tree.
+- The latest owner-run `npm run verify:phase3` used Git HEAD `67fb050d58d8889f3a7187e404b669bd256cb73a`, with a clean working tree.
 - **ESLint:** `PASS` (`exit=0`).
-- **Vitest:** `FAIL` only because `src/lib/firestore/rules-scope-audit.test.js` still expected `172` localized helpers (`200` total). The restored Rules source correctly reports `173` localized helpers (`201` total; `28` root). Result: `32/33` files and `272/273` tests passed.
-- **Real Firestore Rules Emulator:** `PASS` (`exit=0`), including Phase 3 payment/evidence/adjustment/reset coverage and the four inventory archive/reactivation assertions.
-- **Production build:** `PASS` (`exit=0`), `4277` modules transformed in `16.44s`; Vite emitted its existing large-chunk warning.
-- Corrected the strict audit fixture and committed `d78590772acd47d43348a50f75607e15b5e0dacc` (`test(rules): update scope audit baseline for restored inventory helper`). This commit updates the expected counts to `173` localized and `201` total helpers; the corrected gate has **not yet been rerun**.
-- Production compiled executable size remains **NOT MEASURED**. Do not run a full deployment; after the corrected local gate passes, perform only the controlled Rules-only deployment and inspect the underlying API response if Firebase returns another HTTP 409.
+- **Vitest:** `PASS` — `33/33` test files and `273/273` tests (`48.49s)); includes the corrected scope-audit expectations (`173` localized helpers, `201` total with `28` root).
+- **Real Firestore Rules Emulator:** `PASS` (`exit=0`); all suite assertions completed, including Phase 3 payment/evidence/adjustment/reset and the inventory archive/reactivation regression assertions.
+- **Production build:** `PASS` (`exit=0`); `4277` modules transformed in `14.54s`. Vite large-chunk warning remains non-fatal.
+- **Overall:** `4/4` stages passed; log `logs/phase3/phase3-gates-2026-11-28T17-04-27-269Z.txt`.
+- Current Rules source remains `209,123` LF-normalized UTF-8 bytes. These gates do **not** measure Firebase's production compiled executable size. That size remains **NOT MEASURED** and must be verified using the controlled Rules-only production deployment; do not run a full deployment.
 
 ---
 
