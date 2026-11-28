@@ -407,3 +407,17 @@ The exact helpers changed are `isActiveStaff`, `isActiveOwner`, `isValidActiveCl
 - A non-fatal Vite large-chunk warning remains: main JavaScript chunk approximately 3.72 MB (gzip approximately 1.005 MB). This does not fail the current gate and is a separate bundle-optimization task.
 - The previous Firebase measurement of 286,267 compiled bytes applies only to the pre-optimization 209,201-byte Rules source. The current helper-caching candidate's compiled size is **NOT MEASURED**.
 - The local gates now permit one controlled `firebase deploy --only firestore:rules --project studio37classic --debug` attempt to obtain the backend measurement. Do not run full `firebase deploy`. If the backend rejects the Ruleset on compiled size, do not retry without another measured source optimization.
+
+
+### Latest helper-caching production compilation result — REJECTED (2026-11-28)
+
+- The Owner ran the controlled command `firebase deploy --only firestore:rules --project studio37classic --debug`. The CLI's Rules release PATCH failed with **HTTP 400 INVALID_ARGUMENT**:
+  `Total size of compiled executables must be smaller than 256000 bytes (actual: 285715 bytes)`.
+- Rejected candidate Ruleset: `bb5ff8a0-69a7-4164-a436-a98468a816ab`.
+- The CLI fallback POST then returned **HTTP 409 ALREADY_EXISTS** because `projects/studio37classic/releases/cloud.firestore` already exists. This 409 is secondary; the primary failure is the 400 compiled-size rejection.
+- Compared with the earlier measured `286267`-byte candidate, the targeted local-`let` caching changes reduced the backend executable by only **552 bytes**. This is not a sufficient remediation.
+- The current measurement is **29,716 bytes above the maximum acceptable value of 255,999 bytes**. Firebase requires strictly less than 256,000 bytes.
+- The production release was not activated by this attempt. The last separately confirmed active Rules release remains `2ca8e80a-50ee-4a5d-8d6d-913d3c91cab9`; this failed deploy log contains no successful activation.
+- The tested Rules source is blob SHA `34a47c6a11c916e12af06eb596c3ded0ea3621d2` (208,983 LF-normalized source characters/bytes as measured in the working analysis; source length is not a substitute for backend executable size). The deploy occurred after the 4/4 local Phase 3 gate at HEAD `9cd18c810d317ab207c54bc937b739b36a76b9e6`.
+- **Deployment boundary:** do not retry the same Rules source, and do not run full `firebase deploy`. A materially different source optimization must be implemented and pass all local gates before another single Rules-only backend measurement.
+- **Optimization conclusion:** caching repeated snapshots/token maps in helper-local `let` bindings is proven to yield only a marginal size reduction for this Ruleset. Do not spend another deploy attempt on cache-only variations. The next investigation must target a materially smaller expanded Rules expression tree while preserving every RBAC, data-shape, lifecycle, payment, evidence, Factory Reset, and nested-path invariant.
