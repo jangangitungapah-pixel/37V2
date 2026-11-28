@@ -4,15 +4,21 @@ service cloud.firestore {
   match /databases/{database}/documents {
 
     function isActiveStaff() {
-      return request.auth != null
-        && get(/databases/$(database)/documents/staffProfiles/$(request.auth.uid)).data.active == true
-        && get(/databases/$(database)/documents/staffProfiles/$(request.auth.uid)).data.role in ['owner', 'staff'];
+      let profile = request.auth == null
+        ? null
+        : get(/databases/$(database)/documents/staffProfiles/$(request.auth.uid));
+      return profile != null
+        && profile.data.active == true
+        && profile.data.role in ['owner', 'staff'];
     }
 
     function isActiveOwner() {
-      return request.auth != null
-        && get(/databases/$(database)/documents/staffProfiles/$(request.auth.uid)).data.active == true
-        && get(/databases/$(database)/documents/staffProfiles/$(request.auth.uid)).data.role == 'owner';
+      let profile = request.auth == null
+        ? null
+        : get(/databases/$(database)/documents/staffProfiles/$(request.auth.uid));
+      return profile != null
+        && profile.data.active == true
+        && profile.data.role == 'owner';
     }
 
     function isAnyStaffProfile() {
@@ -54,11 +60,12 @@ service cloud.firestore {
     }
 
     function isValidActiveClientAccountDoc(uid) {
-      return getClientAccountDoc(uid).data.uid == uid
-        && getClientAccountDoc(uid).data.role == 'client'
-        && getClientAccountDoc(uid).data.status == 'active'
-        && getClientAccountDoc(uid).data.customerId is string
-        && getClientAccountDoc(uid).data.customerId.size() >= 1;
+      let account = getClientAccountDoc(uid).data;
+      return account.uid == uid
+        && account.role == 'client'
+        && account.status == 'active'
+        && account.customerId is string
+        && account.customerId.size() >= 1;
     }
 
     function isActiveClient() {
@@ -68,13 +75,14 @@ service cloud.firestore {
     }
 
     function isActiveClientCustomerMatchForClient(uid, customerId) {
-      return getClientAccountDoc(uid).data.profileSource in ['linked_customer', 'isolated_client_profile']
-        && getClientAccountDoc(uid).data.customerId == customerId
-        && get(/databases/$(database)/documents/clientCustomerLinks/$(customerId)).data.ownerUid == uid
-        && get(/databases/$(database)/documents/clientCustomerLinks/$(customerId)).data.profileSource
-          == getClientAccountDoc(uid).data.profileSource
+      let account = getClientAccountDoc(uid).data;
+      let link = get(/databases/$(database)/documents/clientCustomerLinks/$(customerId));
+      return account.profileSource in ['linked_customer', 'isolated_client_profile']
+        && account.customerId == customerId
+        && link.data.ownerUid == uid
+        && link.data.profileSource == account.profileSource
         && (
-          getClientAccountDoc(uid).data.profileSource == 'linked_customer'
+          account.profileSource == 'linked_customer'
           || customerId == ('client_' + uid)
         );
     }
@@ -128,9 +136,10 @@ service cloud.firestore {
       }
 
     function isFactoryResetRunning() {
-      return get(/databases/$(database)/documents/systemOperations/factoryReset).data.status == 'running'
-        && get(/databases/$(database)/documents/systemOperations/factoryReset).data.operationId is string
-        && get(/databases/$(database)/documents/systemOperations/factoryReset).data.operationId.size() >= 8;
+      let op = get(/databases/$(database)/documents/systemOperations/factoryReset);
+      return op.data.status == 'running'
+        && op.data.operationId is string
+        && op.data.operationId.size() >= 8;
     }
 
     function canFactoryResetDelete() {
@@ -4239,10 +4248,11 @@ service cloud.firestore {
     }
 
     function isOwnerReviewedIdentityBindingAfter(uid, customerId) {
+      let auditId = isClientIdentityLinkAuditId(uid, customerId);
       let accountAfter = getAfter(/databases/$(database)/documents/clientAccounts/$(uid));
       let linkAfter = getAfter(/databases/$(database)/documents/clientCustomerLinks/$(customerId));
       let profileAfter = getAfter(/databases/$(database)/documents/clientProfiles/$(customerId));
-      let auditAfter = getAfter(/databases/$(database)/documents/clientIdentityLinkAudits/$(isClientIdentityLinkAuditId(uid, customerId)));
+      let auditAfter = getAfter(/databases/$(database)/documents/clientIdentityLinkAudits/$(auditId));
       return accountAfter != null
         && linkAfter != null
         && profileAfter != null
@@ -4253,7 +4263,7 @@ service cloud.firestore {
         && linkAfter.data.profileSource == 'linked_customer'
         && profileAfter.data.ownerUid == uid
         && profileAfter.data.profileSource == 'linked_customer'
-        && auditAfter.data.operationId == isClientIdentityLinkAuditId(uid, customerId)
+        && auditAfter.data.operationId == auditId
         && auditAfter.data.action == 'owner_reviewed_legacy_link'
         && auditAfter.data.clientUid == uid
         && auditAfter.data.toCustomerId == customerId
