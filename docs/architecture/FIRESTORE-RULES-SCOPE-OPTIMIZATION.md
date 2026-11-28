@@ -312,11 +312,18 @@ All `171` helpers below moved from root (`/databases/{database}/documents`) into
   - `npm run build`: `PASS` — `4277` modules.
   - `npm run verify:phase3`: `PASS` (`4/4` stages; log `D:\PROJECT VS\37V2\logs\phase3\phase3-gates-2026-11-28T12-12-47-696Z.txt`).
 
-- **Latest Local Gate Diagnostics (2026-11-28, 15:05–15:07 UTC):**
+- **Previous Local Gate Diagnostics (2026-11-28, 15:05–15:07 UTC; superseded by the corrected run below):**
   - `npm run lint`: `PASS`.
-  - `npm run test:run`: `FAIL` — `32/33` test files and `272/273` tests passed. The only failure was the strict scope-audit test expecting `172` localized helpers; the restored inventory helper makes the correct current count `173` (`201` total helpers with `28` root helpers). This was a stale test baseline, not a detected scope-resolution or inventory-rule failure.
-  - `npm run test:rules:diagnostics`: `PASS` — Real Firestore Emulator; Phase 3 Rules suite and inventory archive/reactivation regression assertions passed.
-  - `npm run build`: `PASS` — `4277` modules transformed in `16.44s`; Vite emitted its existing large-chunk warning.
-  - Overall diagnostic result: `3/4` stages passed; Vitest alone failed.
-  - Commit `d78590772acd47d43348a50f75607e15b5e0dacc` updates the audit fixture to `173` localized / `201` total helpers. The corrected Vitest baseline has **not yet been rerun**.
-  - Current restored Rules source is `209,123` LF-normalized UTF-8 bytes. Production compiled executable size remains **NOT MEASURED**.
+  - `npm run test:run`: `FAIL` only because the strict scope-audit test expected the stale `172` localized-helper baseline; actual Rules source correctly had `173` localized helpers (`201` total).
+  - `npm run test:rules:diagnostics`: `PASS` — Real Firestore Emulator, including inventory archive/reactivation regression assertions.
+  - `npm run build`: `PASS` — `4277` modules in `16.44s`; Vite large-chunk warning.
+  - Commit `d78590772acd47d43348a50f75607e15b5e0dacc` corrected the test expectation to `173` localized / `201` total helpers.
+
+- **Latest Corrected Local Gate Diagnostics (2026-11-28, 17:04–17:06 UTC):**
+  - Git HEAD used by the Owner: `67fb050d58d8889f3a7187e404b669bd256cb73a`; working tree clean.
+  - `npm run lint`: **PASS** (`exit=0`).
+  - `npm run test:run`: **PASS** — `33/33` test files and `273/273` tests (`48.49s`), including the corrected scope-audit baseline.
+  - `npm run test:rules:diagnostics`: **PASS** — real Firestore Emulator, all Rules suites including Phase 3 payment/evidence/adjustment/reset coverage; diagnostic runner exit `0`.
+  - `npm run build`: **PASS** — `4277` modules transformed in `14.54s`; known Vite large-chunk warning remains non-fatal.
+  - Overall `npm run verify:phase3`: **PASS, 4/4 stages**; log `D:\PROJECT VS\37V2\logs\phase3\phase3-gates-2026-11-28T17-04-27-269Z.txt`.
+  - Current Rules source is `209,123` LF-normalized UTF-8 bytes. Production compiled executable size remains **NOT MEASURED** and requires the controlled Rules-only production deploy to verify.
