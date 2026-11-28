@@ -89,12 +89,13 @@ All checks ran locally after final code, rules, scope-localization, and test edi
 
 - **Owner Review Status:** Phase 3 remains **READY FOR OWNER REVIEW** (unless separately accepted by the Owner).
 - **Production Release Incident (`studio37classic`):**
-  - Production `projects/studio37classic/releases/cloud.firestore` currently remains active on the prior Ruleset **`2ca8e80a-50ee-4a5d-8d6d-913d3c91cab9`** (`updateTime: 2026-11-24T15:26:52.373102Z`).
+  - Last confirmed active production release before the latest attempt: `projects/studio37classic/releases/cloud.firestore` was on Ruleset **`2ca8e80a-50ee-4a5d-8d6d-913d3c91cab9`** (`updateTime: 2026-11-24T15:26:52.373102Z`). The latest failed PATCH did not report successful activation, so do not assume the active release changed.
   - Phase 3 Ruleset **`65f12907-04f3-40e8-9ff2-278ac527da9d`** (`47c3a5e:firestore.rules`) was rejected at `331,716` compiled bytes, and scope-localization-only commit **`13beb82`** was subsequently rejected at **`331,195` compiled bytes** (`HTTP 400 INVALID_ARGUMENT: Total size of compiled executables must be smaller than 256000 bytes`), proving scope localization alone saved only `521` backend bytes due to Firebase's AST helper inlining.
+- **Latest Rules-only Production Attempt (Owner log, 2026-11-28):** Firebase created candidate Ruleset `d80a44bd-c404-47b3-8ecf-ed1a6b703767`, then rejected the release PATCH with `HTTP 400 INVALID_ARGUMENT: Total size of compiled executables must be smaller than 256000 bytes (actual: 286492 bytes)`. CLI's subsequent POST fallback printed HTTP 409 because the release already existed. Root cause is the **286,492-byte compiled executable**, not the fallback 409. At least `30,493` bytes must be removed to get strictly below the `256,000`-byte limit.
 - **Local Scope + AST-Compression Remediation Executed:**
   - Follow-up remediation (`docs/architecture/FIRESTORE-RULES-SCOPE-OPTIMIZATION.md`) compressed inlined rule expressions across root auth/ownership (`hasVerifiedGoogleEmail` localized, `isClientUidOwner` + `getFactoryResetOperation` removed, `hasEligibleClientToken` separated from email regex provisioning), merged strictly symmetric `get, list` / `create, update` rules (`197 -> 184` allow rules), removed redundant `isValidBookingFocusedPricingUpdate` (`796` tokens) while keeping `bookings` within the `1,000` runtime expression limit, modularized `inventoryItems`/`galleryItems`/`clientProfiles`/`clientAccounts`/`reviewInvitations`/`customerReviews` update shapes, and consolidated `clientReservations` canonical sync queries.
   - At the pre-restoration snapshot this reduced grouped AST size by **`-27.3%` (`gFn: 75,041 -> 54,582`)** and per-op AST size by **`-20.9%` (`eFn: 83,234 -> 65,856`)**. Current source after restoring the inventory helper is `209,123` LF bytes and retains all `47` collection/subcollection scopes (`28` root, `173` localized, `0` localizable candidates, `0` unused helpers). AST proxy totals need a fresh post-restoration run.
-  - Post-remediation compiled executable size remains **`NOT MEASURED`** locally (`.firebaserc` configures only production `studio37classic`; the Firestore Emulator tests semantics and expression budgets rather than production compiled executable bytes). Verify actual backend size `< 256,000` bytes with `firebase deploy --only firestore:rules --project studio37classic --debug` when authorized.
+  - The latest production Rules-only attempt measured **`286,492` compiled executable bytes** and was rejected (`256,000` is a strict upper bound). The newer Factory Reset centralization has not yet been measured by Firebase's backend compiler; after current local gates pass, retry only `firebase deploy --only firestore:rules --project studio37classic --debug`.
 
 ---
 
@@ -117,12 +118,28 @@ All checks ran locally after final code, rules, scope-localization, and test edi
 - **Overall:** `4/4` stages passed; log `logs/phase3/phase3-gates-2026-11-28T17-04-27-269Z.txt`.
 - Current Rules source remains `209,123` LF-normalized UTF-8 bytes. These gates do **not** measure Firebase's production compiled executable size. That size remains **NOT MEASURED** and must be verified using the controlled Rules-only production deployment; do not run a full deployment.
 
+### 5.2. Latest Compiled-Size Remediation & Verification Status (2026-11-28)
+
+- Owner's Rules-only deployment compiled to **286,492 bytes** and Firebase rejected activation (`HTTP 400 INVALID_ARGUMENT`). CLI fallback POST then surfaced HTTP 409 because `cloud.firestore` release already existed. Candidate Ruleset: `d80a44bd-c404-47b3-8ecf-ed1a6b703767`. No successful production release activation was reported.
+- New commit chain after the previously tested local gate:
+  - `2a2200fd` — centralize manifest-scoped Factory Reset delete authorization.
+  - `40f46e4e` — update scope-audit root-match baseline to `44` collection-level + `4` nested matches.
+  - `88fc13e0` — add Emulator denial test for unlisted nested delete under a whitelisted collection.
+  - `46d8e18c` — retain explicit null guard in `isFactoryResetLocked()`, preserving the behavior that a missing reset singleton is treated as unlocked.
+- The central Factory Reset rule allowlists only the 25 top-level collections in `FACTORY_RESET_DELETION_MANIFEST`; four explicit nested subcollection delete rules remain. It does not use a recursive wildcard. Existing Staff delete predicates remain on the three special collections with ordinary delete behavior.
+- Repeated auth/reset helper accesses were simplified, while positive document field checks remain fail-closed. The explicit null guard in `isFactoryResetLocked()` was restored intentionally.
+- Added a Rules Emulator regression for `/bookings/reset_guard/unlistedSubcollection/unlisted_doc`; Owner deletion must return `403` even while reset is running.
+- **Current branch HEAD at remediation commit:** `46d8e18cbb26712a4061710445aa4cbb01ba12f9` (documentation commits will advance HEAD).
+- **Verification status for this new source:** lint, Vitest, Rules Emulator, and production build are **PENDING**. The prior 4/4 PASS was on a pre-optimization HEAD and must not be carried forward as current validation.
+- Current `firestore.rules` source is `209,201` LF-normalized UTF-8 bytes. This does not demonstrate compiled executable improvement. A new production Rules-only compiler measurement is still required after local gates pass.
+
 ---
 
 ## 5. Non-Executed / Out-of-Scope Actions & Owner Next Step
 
-- **NOT EXECUTED (strict boundaries preserved):**
-  - No `firebase deploy` (Rules, Indexes, or Hosting), no `projects/studio37classic/releases/cloud.firestore` PATCH/POST, no new production Rulesets created/deleted.
+- **Executed / Not Executed (strict boundaries preserved):**
+  - Executed one controlled `firebase deploy --only firestore:rules --project studio37classic --debug`; Firebase created rejected candidate Ruleset `d80a44bd-c404-47b3-8ecf-ed1a6b703767` but rejected release PATCH at 286,492 compiled bytes. No successful release activation was reported.
+  - No full deploy, no Indexes or Hosting deploy, no production release activation, and no production data backfill.
   - No production `clientReservations` migration/backfill.
   - No Factory Reset execution against live data.
   - No merge into `main`, no PR opened, and no Phase 4 or Phase 5 code written.
