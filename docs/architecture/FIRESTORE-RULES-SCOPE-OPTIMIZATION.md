@@ -13,42 +13,52 @@
 
 - **Target Firebase Project:** `studio37classic` (`(default)`, `asia-southeast2`, Spark/free-tier).
 - **Previous Active Production Ruleset:** `2ca8e80a-50ee-4a5d-8d6d-913d3c91cab9` (`updateTime: 2026-11-24T15:26:52.373102Z`, still active and unmodified).
-- **Rejected Phase 3 Ruleset:** `65f12907-04f3-40e8-9ff2-278ac527da9d` (SHA-256 `730cb06bb1805de3e9225374e94995d88024bef646693c7a00b258a04c8655f4`, identical to `47c3a5e:firestore.rules`, `235,980` LF UTF-8 bytes).
-- **Production Error:** Controlled release PATCH failed with `HTTP 400 INVALID_ARGUMENT: Total size of compiled executables must be smaller than 256000 bytes (actual: 331716 bytes)`.
-- **Root Cause:** At baseline `47c3a5e`, all `202` helper functions were declared inside the broad root `match /databases/{database}/documents` block and inherited/compiled into every one of the `47` child collection and nested subcollection match scopes, inflating symbol/scope expansion into `331,716` compiled executable bytes (exceeding the `256,000`-byte hard limit by `75,717+` bytes).
+- **Rejected Phase 3 Rulesets:**
+  - `65f12907-04f3-40e8-9ff2-278ac527da9d` (SHA-256 `730cb06bb1805de3e9225374e94995d88024bef646693c7a00b258a04c8655f4`, identical to `47c3a5e:firestore.rules`, `235,980` LF UTF-8 bytes) failed release activation with `HTTP 400 INVALID_ARGUMENT: Total size of compiled executables must be smaller than 256000 bytes (actual: 331716 bytes)`.
+  - Initial scope-localization commit `13beb82` (`244,017` LF UTF-8 bytes) subsequently failed production deploy with `HTTP 400 INVALID_ARGUMENT: Total size of compiled executables must be smaller than 256000 bytes (actual: 331195 bytes)` (`-521` bytes vs `47c3a5e`), proving that moving helper declarations into narrower `match` blocks alone did not materially reduce the inlined compiled AST.
+- **Root Cause & Two-Stage Remediation:**
+  1. **Scope Localization (`13beb82`):** Eliminated root-scope helper leakage across `47` child collection/subcollection match scopes (`202` root helpers -> `30` root + `171` localized).
+  2. **AST Inlining & Expression-Footprint Compression (Follow-Up on `feature/phase-3...`):** Because Firebase Rules compiles helper calls by expanding/inlining predicates into each `allow` rule expression tree, genuine size reduction required compressing the inlined AST across shared auth predicates, `allow` statements, and heavy domain validators without weakening any RBAC, schema, or transactional invariant.
 
 ### Measurement Methodology & Byte-Count Reconciliation
-- **Source UTF-8 Bytes (LF-normalized):** Git stores LF line endings (`\n`). At `47c3a5e`, `firestore.rules` measured **`235,980` UTF-8 LF bytes**; after scope localization (additional 2–4 spaces indentation on relocated match functions), source measures **`244,017` UTF-8 LF bytes** (limit strictly `< 262,144` bytes).
-- **Windows Disk UTF-8 Bytes (CRLF):** On Windows checkouts (`\r\n`), `47c3a5e` measured **`241,463` bytes** and post-remediation measures **`249,490` bytes** (`+5,473` bytes from CRLF line endings). The earlier handoff reference to `241,463` bytes reflected Windows CRLF disk bytes / API character display length rather than Git LF UTF-8 bytes.
-- **Compiled Executable Bytes:** Produced exclusively by the Firebase backend compiler when creating/activating a production Ruleset. The local Firestore Emulator does not report production compiled executable size; since `.firebaserc` configures only production `studio37classic` and no staging project exists, post-refactor compiled executable size is **`NOT MEASURED`** locally and must be confirmed strictly `< 256,000` bytes on the next separately authorized production publish.
+- **Source UTF-8 Bytes (LF-normalized):** Git stores LF line endings (`\n`). Baseline `47c3a5e` measured `235,980` UTF-8 LF bytes; `13beb82` measured `244,017` UTF-8 LF bytes; after AST compression, `firestore.rules` measures **`208,757` UTF-8 LF bytes** (limit strictly `< 262,144` bytes).
+- **Windows Disk UTF-8 Bytes (CRLF):** On Windows checkouts (`\r\n`), `47c3a5e` measured `241,463` bytes, `13beb82` measured `249,490` bytes, and post-remediation measures **`213,460` bytes**.
+- **Local AST Complexity Proxies (Exact vs `main` and Rejected `13beb82`):** Measured directly across parsed Rules AST tokens (`gFn` = sum of function-expanded tokens per `allow` statement; `eFn` = per-operation expanded tokens; `gLet`/`eLet` = `let`-substituted tokens):
+  - `main` (deployed prod): `163,604` LF bytes | `161` allows | `gFn = 49,960` | `eFn = 53,360` | `gLet = 64,564` | `eLet = 69,426`
+  - `13beb82` (rejected at `331,195` compiled bytes): `244,017` LF bytes | `197` allows | `gFn = 75,041` | `eFn = 83,234` | `gLet = 101,113` | `eLet = 112,878`
+  - **Current remediated `firestore.rules`:** `208,757` LF bytes | `184` allows | **`gFn = 54,582 (-27.3% vs 13beb82)`** | **`eFn = 65,856 (-20.9% vs 13beb82)`** | **`gLet = 74,244 (-26.6%)`** | **`eLet = 90,374 (-19.9%)`**
+- **Compiled Executable Bytes:** Produced exclusively by the Firebase backend compiler when creating/activating a production Ruleset. Neither `npm run test:rules` nor `audit:rules:scope` can query Firebase's backend compiled binary size without hitting production APIs; therefore, post-remediation compiled executable size is **`NOT MEASURED`** locally. While grouped-statement AST proxies (`gFn`/`gLet`) dropped `-26.6%` to `-27.3%` below `13beb82` (`331,195` bytes), per-operation expanded proxy (`eFn`) sits at `-20.9%` because Phase 3 enforces `47` collection/subcollection scopes (`+11` over `main`) with full field & `getAfter` transaction guarantees; actual backend binary size `< 256,000` bytes must be verified by the Owner during controlled deploy (`firebase deploy --only firestore:rules --project studio37classic --debug`).
 
 ---
 
 ## 2. Before vs After Metrics
 
-| Metric | Baseline (`47c3a5e`) | Post-Remediation | Delta |
+| Metric | Phase 3 Start (`47c3a5e`) | Scope-Only (`13beb82`) | Post-AST Optimization |
 |---|---:|---:|---:|
-| Source UTF-8 Bytes (LF-normalized) | 235980 | 244017 | +8037 (< 262,144 limit) |
-| Source Disk Bytes (Windows CRLF) | 241463 | 249490 | +8027 |
-| Top-level Collection Match Blocks | 43 | 43 | 0 |
-| Nested Subcollection Match Blocks | 4 | 4 | 0 |
-| Total Helpers Declared | 202 | 201 | -1 (unused helper removed) |
-| Root-Scoped Helpers (`/databases/{database}/documents`) | 202 | 30 | -172 (-85.1%) |
-| Collection / Subcollection Localized Helpers | 0 | 171 | +171 |
-| Localizable Root Candidates Remaining | 171 | 0 | -171 |
-| Unused Helper Declarations | 1 | 0 | -1 |
-| Scope / Wildcard Resolution Errors | 0 | 0 | 0 |
-| Production Compiled Executable Bytes | 331,716 (rejected) | NOT MEASURED (pending authorized deploy) | Pending backend publish check |
+| Source UTF-8 Bytes (LF-normalized) | 235,980 | 244,017 | **208,757** (< 262,144 limit) |
+| Source Disk Bytes (Windows CRLF) | 241,463 | 249,490 | **213,460** |
+| `allow` Rule Statements | 197 | 197 | **184** |
+| Grouped `allow` AST Tokens (`gFn` / `gLet`) | — | 75,041 / 101,113 | **54,582 (-27.3%) / 74,244 (-26.6%)** |
+| Per-Operation AST Tokens (`eFn` / `eLet`) | — | 83,234 / 112,878 | **65,856 (-20.9%) / 90,374 (-19.9%)** |
+| Top-level Collection Match Blocks | 43 | 43 | **43** |
+| Nested Subcollection Match Blocks | 4 | 4 | **4** |
+| Total Helpers Declared | 202 | 201 | **200** |
+| Root-Scoped Helpers (`/databases/{database}/documents`) | 202 | 30 | **28** |
+| Collection / Subcollection Localized Helpers | 0 | 171 | **172** |
+| Localizable Root Candidates Remaining | 171 | 0 | **0** |
+| Unused Helper Declarations | 1 | 0 | **0** |
+| Scope / Wildcard Resolution Errors | 0 | 0 | **0** |
+| Production Compiled Executable Bytes | 331,716 (rejected) | 331,195 (rejected) | **NOT MEASURED (pending authorized deploy)** |
 
 ---
 
-## 3. Security Semantics Preservation & Compiler Warnings
+## 3. Security Semantics Preservation & Compiler Invariants
 
-- **Token-for-Token Semantic Equivalence:** Verified programmatically via `tokenizeFirestoreRules` & `parseFirestoreRulesTree` (`scripts/audit-firestore-rules-scope.mjs`): all `48` `match` blocks (`1` root + `43` collections + `4` subcollections), all `allow` expressions, and all `201` retained helper parameter lists and function bodies preserve identical normalized token streams. Relocated functions are positioned cleanly inside their narrowest enclosing `match` block after `allow` declarations so all existing structural contract regex checks (`public-availability.test.jsx`) remain intact.
-- **Invariants Preserved:** All Phase 0–3 contracts remain intact without weakening predicates: Owner/Staff/Client RBAC, `clientReservations` projection read/write coupling, Option A `deposit_hold_offer` + `getAfter` invariants, Staff Desk Cash vs Client Portal non-cash proof boundaries, `500`-char secure URL cap on new uploads with `600`-char legacy support, `50`-pending lock cap, immutable `financialSnapshot` & append-only `/adjustments`, `draft -> issued`, active Client review submission, and Factory Reset `29`-target cleanup order.
-- **Compiler Warnings Audit:**
-  - **Removed:** Unused function `isValidBookingCreate` (baseline lines `916-924`) had `0` direct or transitive callers because `match /bookings/{bookingId}` (`allow create`) already directly enforces all 7 checks (`isValidBookingKeys`, `isValidBookingShape`, `hasValidBookingCustomerLinkAfter`, `isBookingAutomaticDiscountMathMatched`, `createdByUid == request.auth.uid`, `updatedByUid == request.auth.uid`, `version == 1`). Removing `isValidBookingCreate` also eliminates its associated unused-function compiler warning and its nested `request.auth.uid` invalid-variable warning.
-  - **Pre-Existing Retained Warnings:** Nullable `get()` / `getAfter()` ternary expressions returning `null` vs document maps (`isActiveStaff`, `isActiveOwner`, `getFactoryResetOperation`, etc.) predate this refactor and remain untouched intentionally so cross-document null guards remain identical and regression-free.
+- **Domain Invariants Preserved (0 Weakening):** All Phase 0–3 authorization and transactional invariants remain intact: Owner/Staff/Client RBAC, `hasEligibleClientAuth()` full email regex validation on client identity provisioning + email-index access, post-provisioning `isActiveClient()` (`hasEligibleClientToken()` password or verified Google + `!isAnyStaffProfile()` + active `clientAccounts/{uid}` doc), `clientReservations` projection read/write sync, Option A `deposit_hold_offer` + `getAfter` invariants, Staff Desk Cash vs Client Portal non-cash proof boundaries, `500`-char secure URL cap, `50`-pending lock cap, immutable `financialSnapshot` & append-only `/adjustments`, `draft -> issued`, active Client review submission, and Factory Reset `29`-target cleanup.
+- **AST & Structural Optimizations Applied Beyond `13beb82`:**
+  1. **Root Auth & Ownership Deduplication:** Consolidated `isClientUidOwner` into `isClientDocumentOwner`, extracted `isActiveClientCustomerMatchForClient` without duplicate `getClientAccountDoc` calls inside `isClientDocumentOwner`, split read/update `hasEligibleClientToken()` from provisioning-time email regex (`hasEligibleClientAuth()`), removed nullable ternary wrappers (`getFactoryResetOperation`), and localized `hasVerifiedGoogleEmail` into `/customerEmailIndex/{normalizedEmail}` (`0` localizable root candidates).
+  2. **Symmetric Rule Merging (Zero Semantic Divergence):** Combined identical `get`+`list` / `create`+`update` predicates (`paymentTransactions`, `paymentEvidence`, `customerReviews`, `publicBookingRequests` read, `galleryItems` read, `landingPagePlacements` read, `clientReservations` writes, `bookingPolicies`, `studioProfile`, `customers`, `paymentEvidenceLocks`, `publicAvailability*`, `publicPricingCatalog`, `publicSiteSettings`, `publicReviewStats`, `bookingSlots`, `bookingRequestMessageTemplates`, `bookkeepingSettings`, `reviewInvitationIndexes`), while preserving separate `invoices.get`/`list`, `settings/pricing.create`/`update`, and divergent `create`/`update` blocks where merging would inflate AST size.
+  3. **Write-Time Field & Update-Branch Deduplication:** Eliminated redundant `isValidBookingFocusedPricingUpdate` (`796` tokens) while staying safely below Firebase's `1,000` runtime expression ceiling via `StandardUpdate` short-circuiting; split immutable `bookings` create checks from `StandardUpdate` and `inventoryItems` metadata vs stock update branches; moved unchanging `reviewInvitations`, `galleryItems`, `customerReviews`, `clientAccounts`, `clientProfiles`, and `paymentEvidence` field checks onto tight `diff.affectedKeys().hasOnly(...)` + size locks; merged `clientReservations` triple `bookings`/`invoices` lookups into `isClientReservationCanonicalSynced`; and removed provably redundant `keys().hasOnly([N])` / `exists()` duplicates only where `size() == N` and all `N` keys or non-null `get()`/`getAfter()` results are unconditionally verified.
 
 ---
 
@@ -58,9 +68,11 @@
 
 ---
 
-## 5. Helpers Intentionally Retained at Root (30)
+## 5. Initial `13beb82` Scope-Localization Reference Inventory (30 Root / 171 Localized)
 
-Each helper below reaches `2` to `42` separate top-level collection subtrees with no common domain `match` ancestor below `/databases/{database}/documents`, so retaining one shared declaration at root prevents cross-sibling duplication.
+The inventory below records the `13beb82` scope-relocation step (which retained `30` cross-collection helpers at root and localized `171` helpers from root; subsequent AST compression refined root helpers to `28` by moving `hasVerifiedGoogleEmail` into `/customerEmailIndex/{normalizedEmail}`, removing `isClientUidOwner` and `getFactoryResetOperation`, splitting `hasEligibleClientToken`, and streamlining collection validators to `172` localized helpers):
+
+Each retained `13beb82` root helper below reached `2` to `42` separate top-level collection subtrees with no common domain `match` ancestor below `/databases/{database}/documents`:
 
 | Helper | Baseline Line | New Line | Collection Subtrees Reached | Rationale (Direct / Transitive Subtrees) |
 |---|---:|---:|---:|---|
@@ -280,11 +292,11 @@ All `171` helpers below moved from root (`/databases/{database}/documents`) into
 ## 7. Automated Guardrail & Verification Evidence
 
 - **Scope Audit Tooling:** `scripts/audit-firestore-rules-scope.mjs` (`npm run audit:rules:scope`) lexes comments/strings/map literals accurately, builds the transitive call graph, checks wildcards against ancestor bindings, and enforces `localizableRootCandidatesCount === 0`, `unusedHelpersCount === 0`, and `0` scope/wildcard errors. Covered by Vitest in `src/lib/firestore/rules-scope-audit.test.js`.
-- **Post-Remediation Gate Results:**
+- **Latest Post-Remediation Gate Results (Current Working Remediation):**
   - `git diff --check`: `exit=0`
-  - `npm run audit:rules:scope`: `PASS` (`exit=0`) — `30` root, `171` localized, `0` candidates, `0` unused, `0` errors
+  - `npm run audit:rules:scope`: `PASS` (`exit=0`) — `208,757` LF bytes (`213,460` CRLF disk bytes), `28` root helpers, `172` localized helpers (`200` total), `0` localizable root candidates, `0` unused helpers, `0` scope/wildcard errors
   - `npm run lint` (`eslint .`): `PASS` (`exit=0`)
-  - `npm run test:run` (`vitest run`): `PASS` (`exit=0`) — `33/33` test files, `273/273` tests passed (`34.04s`)
-  - `npm run test:rules:diagnostics` (Real Firestore Emulator `demo-studio37-rules`, port `8088`): `PASS` (`exit=0`, all 21 suites passed; log `D:\PROJECT VS\37V2\logs\firestore-rules\rules-diagnostics-2026-11-28T10-57-15-796Z.txt`)
-  - `npm run build` (`vite build`): `PASS` (`exit=0`, `4277` modules, `12.66s`)
-  - `npm run verify:phase3`: `PASS` (`4/4` stages; log `D:\PROJECT VS\37V2\logs\phase3\phase3-gates-2026-11-28T10-56-11-643Z.txt`)
+  - `npm run test:run` (`vitest run`): `PASS` (`exit=0`) — `33/33` test files, `273/273` tests passed (`53.18s`), including `rules-scope-audit.test.js` and `public-availability.test.jsx`
+  - `npm run test:rules:diagnostics` (Real Firestore Emulator `demo-studio37-rules`): `PASS` (`exit=0`, all 21 suites passed; log `D:\PROJECT VS\37V2\logs\firestore-rules\rules-diagnostics-2026-11-28T12-14-16-121Z.txt`)
+  - `npm run build` (`vite build`): `PASS` (`exit=0`, `4277` modules, `11.92s`)
+  - `npm run verify:phase3`: `PASS` (`4/4` stages; log `D:\PROJECT VS\37V2\logs\phase3\phase3-gates-2026-11-28T12-12-47-696Z.txt`)

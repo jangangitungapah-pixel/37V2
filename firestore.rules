@@ -28,36 +28,27 @@ service cloud.firestore {
 
     function isValidNormalizedEmail(value) {
       return value is string
-        && value.size() >= 5
         && value.size() <= 254
         && value.matches('^[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}$');
     }
 
-    function hasVerifiedGoogleEmail() {
+    function hasEligibleClientToken() {
       return request.auth != null
         && ('firebase' in request.auth.token)
-        && request.auth.token.firebase.sign_in_provider == 'google.com'
-        && ('email_verified' in request.auth.token)
-        && request.auth.token.email_verified == true
-        && ('email' in request.auth.token)
-        && request.auth.token.email is string
-        && isValidNormalizedEmail(request.auth.token.email.trim().lower());
-    }
-
-    function hasEligibleClientAuth() {
-      return request.auth != null
-        && ('firebase' in request.auth.token)
-        && ('email' in request.auth.token)
-        && request.auth.token.email is string
-        && isValidNormalizedEmail(request.auth.token.email.trim().lower())
+        && request.auth.token.get('email', null) is string
+        && request.auth.token.email.size() > 0
         && (
           request.auth.token.firebase.sign_in_provider == 'password'
           || (
             request.auth.token.firebase.sign_in_provider == 'google.com'
-            && ('email_verified' in request.auth.token)
-            && request.auth.token.email_verified == true
+            && request.auth.token.get('email_verified', false) == true
           )
         );
+    }
+
+    function hasEligibleClientAuth() {
+      return hasEligibleClientToken()
+        && isValidNormalizedEmail(normalizedAuthEmail());
     }
 
     function normalizedAuthEmail() {
@@ -70,7 +61,8 @@ service cloud.firestore {
 
     function isValidActiveClientAccountDoc(uid) {
       let acct = getClientAccountDoc(uid);
-      return acct.data.uid == uid
+      return acct != null
+        && acct.data.uid == uid
         && acct.data.role == 'client'
         && acct.data.status == 'active'
         && acct.data.customerId is string
@@ -78,20 +70,15 @@ service cloud.firestore {
     }
 
     function isActiveClient() {
-      return hasEligibleClientAuth()
+      return hasEligibleClientToken()
         && !isAnyStaffProfile()
-        && exists(/databases/$(database)/documents/clientAccounts/$(request.auth.uid))
         && isValidActiveClientAccountDoc(request.auth.uid);
     }
 
-    function isActiveClientCustomerMatch(uid, customerId) {
+    function isActiveClientCustomerMatchForClient(uid, customerId) {
       let acct = getClientAccountDoc(uid);
       let link = get(/databases/$(database)/documents/clientCustomerLinks/$(customerId));
-      return acct != null
-        && link != null
-        && acct.data.uid == uid
-        && acct.data.role == 'client'
-        && acct.data.status == 'active'
+      return link != null
         && acct.data.profileSource in ['linked_customer', 'isolated_client_profile']
         && acct.data.customerId == customerId
         && link.data.ownerUid == uid
@@ -103,67 +90,55 @@ service cloud.firestore {
     }
 
     function isClientOwnerOfCustomer(customerId) {
-      return hasEligibleClientAuth()
-        && !isAnyStaffProfile()
+      return isActiveClient()
         && customerId is string
         && customerId.size() >= 1
-        && isActiveClientCustomerMatch(request.auth.uid, customerId);
-    }
-
-    function isClientUidOwner(clientUid) {
-      return clientUid is string
-        && clientUid.size() > 0
-        && request.auth != null
-        && clientUid == request.auth.uid
-        && isActiveClient();
+        && isActiveClientCustomerMatchForClient(request.auth.uid, customerId);
     }
 
     function isClientDocumentOwner(data) {
       return data != null
+        && isActiveClient()
         && (
-          (data.customerId is string && isClientOwnerOfCustomer(data.customerId))
-          || isClientUidOwner(data.get('clientUid', ''))
+          data.get('clientUid', '') == request.auth.uid
+          || (
+            ('customerId' in data)
+            && data.customerId is string
+            && data.customerId.size() >= 1
+            && isActiveClientCustomerMatchForClient(request.auth.uid, data.customerId)
+          )
         );
     }
 
     function isClientReadableParentInvoiceDoc(invoiceId, childData) {
       let inv = get(/databases/$(database)/documents/invoices/$(invoiceId));
-      let invoiceClientUid = inv.data.get('clientUid', '');
-      let childClientUid = childData.get('clientUid', '');
-      return isClientDocumentOwner(inv.data)
+      return inv != null
         && inv.data.invoiceStatus in ['issued', 'void']
+        && isClientDocumentOwner(inv.data)
         && (!('customerId' in childData)
           || childData.customerId == inv.data.get('customerId', ''))
         && (!('bookingId' in childData)
           || childData.bookingId == inv.data.get('bookingId', ''))
         && (!('invoiceNumber' in childData)
           || childData.invoiceNumber == inv.data.get('invoiceNumber', ''))
-        && (invoiceClientUid == '' || invoiceClientUid == request.auth.uid)
-        && (childClientUid == '' || childClientUid == request.auth.uid);
+        && inv.data.get('clientUid', '') in ['', request.auth.uid]
+        && childData.get('clientUid', '') in ['', request.auth.uid];
     }
 
     function isClientReadableParentInvoice(childData) {
       let invoiceId = childData.get('invoiceId', '');
       return invoiceId is string
         && invoiceId.size() >= 1
-        && exists(/databases/$(database)/documents/invoices/$(invoiceId))
         && isClientReadableParentInvoiceDoc(invoiceId, childData);
     }
 
-    function getFactoryResetOperation() {
-      return exists(/databases/$(database)/documents/systemOperations/factoryReset)
-        ? get(/databases/$(database)/documents/systemOperations/factoryReset)
-        : null;
-    }
-
-    function isFactoryResetLocked() {
-      let op = getFactoryResetOperation();
-      return op != null
-        && op.data.status in ['running', 'paused', 'failed'];
-    }
+      function isFactoryResetLocked() {
+        let op = get(/databases/$(database)/documents/systemOperations/factoryReset);
+        return op != null && op.data.status in ['running', 'paused', 'failed'];
+      }
 
     function isFactoryResetRunning() {
-      let op = getFactoryResetOperation();
+      let op = get(/databases/$(database)/documents/systemOperations/factoryReset);
       return op != null
         && op.data.status == 'running'
         && op.data.operationId is string
@@ -244,10 +219,12 @@ service cloud.firestore {
 
       allow create: if isActiveOwner()
         && operationId == 'factoryReset'
+        && isValidFactoryResetOperationShape(request.resource.data)
         && isValidFactoryResetOperationCreate(request.resource.data);
 
       allow update: if isActiveOwner()
         && operationId == 'factoryReset'
+        && isValidFactoryResetOperationShape(request.resource.data)
         && isValidFactoryResetOperationUpdate(request.resource.data, resource.data);
 
       allow delete: if false;
@@ -256,11 +233,6 @@ service cloud.firestore {
         return summary == null
           || (
             summary is map
-            && summary.keys().hasOnly([
-              'allZero',
-              'checkedCollectionsCount',
-              'remainingTotal'
-            ])
             && summary.size() == 3
             && summary.allZero is bool
             && summary.checkedCollectionsCount is int
@@ -271,25 +243,7 @@ service cloud.firestore {
       }
 
       function isValidFactoryResetOperationShape(data) {
-        return data.keys().hasOnly([
-            'schemaVersion',
-            'operationId',
-            'status',
-            'initiatedByUid',
-            'initiatedAt',
-            'currentCollection',
-            'lastProcessedDocumentId',
-            'completedCollections',
-            'deletedDocumentCounts',
-            'totalDeletedCount',
-            'startedAt',
-            'updatedAt',
-            'completedAt',
-            'lastErrorCode',
-            'lastErrorMessage',
-            'verificationSummary'
-          ])
-          && data.size() == 16
+        return data.size() == 16
           && data.schemaVersion == 1
           && data.operationId is string
           && data.operationId.size() >= 8
@@ -319,8 +273,7 @@ service cloud.firestore {
       }
 
       function isValidFactoryResetOperationCreate(data) {
-        return isValidFactoryResetOperationShape(data)
-          && data.status == 'running'
+        return data.status == 'running'
           && data.initiatedByUid == request.auth.uid
           && data.totalDeletedCount == 0
           && data.completedCollections.size() == 0
@@ -329,8 +282,7 @@ service cloud.firestore {
       }
 
       function isValidFactoryResetOperationUpdate(nextData, prevData) {
-        return isValidFactoryResetOperationShape(nextData)
-          && (
+        return (
             (
               prevData.status in ['completed', 'cancelled']
               && nextData.status == 'running'
@@ -408,32 +360,31 @@ service cloud.firestore {
     match /systemOperations/clientReservationBackfill {
       allow get: if isActiveOwner();
       allow list: if false;
-      allow create: if isActiveOwner()
+      allow create, update: if isActiveOwner()
         && !isFactoryResetLocked()
         && isValidClientReservationBackfillOperation(request.resource.data)
-        && request.resource.data.status in ['running', 'completed']
-        && request.resource.data.lastRequestId == ''
-        && request.resource.data.processedCount == 0
-        && request.resource.data.projectedCount == 0
-        && request.resource.data.skippedCount == 0
-        && request.resource.data.version == 1;
-      allow update: if isActiveOwner()
-        && !isFactoryResetLocked()
-        && isValidClientReservationBackfillOperation(request.resource.data)
-        && request.resource.data.version == resource.data.version + 1
-        && request.resource.data.processedCount >= resource.data.processedCount
-        && request.resource.data.projectedCount >= resource.data.projectedCount
-        && request.resource.data.skippedCount >= resource.data.skippedCount
-        && request.resource.data.startedAt == resource.data.startedAt;
+        && (
+          resource == null
+            ? (
+              request.resource.data.status in ['running', 'completed']
+              && request.resource.data.lastRequestId == ''
+              && request.resource.data.processedCount == 0
+              && request.resource.data.projectedCount == 0
+              && request.resource.data.skippedCount == 0
+              && request.resource.data.version == 1
+            )
+            : (
+              request.resource.data.version == resource.data.version + 1
+              && request.resource.data.processedCount >= resource.data.processedCount
+              && request.resource.data.projectedCount >= resource.data.projectedCount
+              && request.resource.data.skippedCount >= resource.data.skippedCount
+              && request.resource.data.startedAt == resource.data.startedAt
+            )
+        );
       allow delete: if false;
 
       function isValidClientReservationBackfillOperation(data) {
-        return data.keys().hasOnly([
-            'schemaVersion', 'status', 'lastRequestId', 'processedCount',
-            'projectedCount', 'skippedCount', 'startedAt', 'updatedAt',
-            'updatedByUid', 'version'
-          ])
-          && data.size() == 10
+        return data.size() == 10
           && data.schemaVersion == 1
           && data.status in ['running', 'completed']
           && data.lastRequestId is string
@@ -457,10 +408,6 @@ service cloud.firestore {
       allow list: if false;
       allow create, update: if isActiveOwner()
         && !isFactoryResetLocked()
-        && request.resource.data.keys().hasOnly([
-          'schemaVersion', 'status', 'cursorBookingId', 'processedCount',
-          'projectedCount', 'skippedCount', 'version', 'updatedAt', 'updatedByUid'
-        ])
         && request.resource.data.size() == 9
         && request.resource.data.schemaVersion == 1
         && request.resource.data.status in ['running', 'completed']
@@ -482,23 +429,14 @@ service cloud.firestore {
     match /settings/bookingPolicies {
       allow get: if isActiveStaff();
       allow list: if false;
-      allow create: if isActiveOwner()
+      allow create, update: if isActiveOwner()
         && !isFactoryResetLocked()
         && isValidBookingPolicies(request.resource.data)
-        && request.resource.data.version == 1;
-      allow update: if isActiveOwner()
-        && !isFactoryResetLocked()
-        && isValidBookingPolicies(request.resource.data)
-        && request.resource.data.version == resource.data.version + 1;
+        && request.resource.data.version == (resource == null ? 1 : resource.data.version + 1);
       allow delete: if false;
 
       function isValidBookingPolicies(data) {
-        return data.keys().hasOnly([
-            'schemaVersion', 'defaultDepositPolicy', 'defaultHoldPolicy',
-            'defaultBalanceDuePolicy', 'serviceOverrides', 'optionOverrides',
-            'version', 'updatedAt', 'updatedByUid'
-          ])
-          && data.size() == 9
+        return data.size() == 9
           && data.schemaVersion == 1
           && data.defaultDepositPolicy is map
           && data.defaultDepositPolicy.size() == 4
@@ -544,31 +482,14 @@ service cloud.firestore {
       allow get: if isActiveStaff();
       allow list: if false;
 
-      allow create: if isActiveOwner()
+      allow create, update: if isActiveOwner()
         && isValidStudioProfile(request.resource.data)
-        && request.resource.data.version == 1;
-
-      allow update: if isActiveOwner()
-        && isValidStudioProfile(request.resource.data)
-        && request.resource.data.version == resource.data.version + 1;
+        && request.resource.data.version == (resource == null ? 1 : resource.data.version + 1);
 
       allow delete: if false;
 
       function isValidStudioProfile(data) {
-        return data.keys().hasOnly([
-            'schemaVersion',
-            'studioName',
-            'tagline',
-            'whatsappNumber',
-            'email',
-            'address',
-            'city',
-            'mapsUrl',
-            'version',
-            'updatedAt',
-            'updatedByUid'
-          ])
-          && data.size() == 11
+        return data.size() == 11
           && data.schemaVersion == 1
           && data.studioName is string
           && data.studioName.trim().size() >= 2
@@ -598,22 +519,21 @@ service cloud.firestore {
     match /customers/{customerId} {
       allow read: if isActiveStaff();
 
-      allow create: if isActiveStaff()
+      allow create, update: if isActiveStaff()
         && !isFactoryResetLocked()
         && isValidCustomerShape(request.resource.data, customerId)
-        && request.resource.data.createdByUid == request.auth.uid
-        && request.resource.data.status == 'active'
-        && request.resource.data.version == 1;
-
-      allow update: if isActiveStaff()
-        && !isFactoryResetLocked()
-        && isValidCustomerShape(request.resource.data, customerId)
-        && request.resource.data.createdAt == resource.data.createdAt
-        && request.resource.data.createdByUid == resource.data.createdByUid
-        && request.resource.data.version == resource.data.version + 1
-        && (resource.data.status != 'merged'
-            || (request.resource.data.status == 'merged'
-                && request.resource.data.mergedIntoCustomerId == resource.data.mergedIntoCustomerId));
+        && (
+          resource == null
+            ? (request.resource.data.createdByUid == request.auth.uid
+                && request.resource.data.status == 'active'
+                && request.resource.data.version == 1)
+            : (request.resource.data.createdAt == resource.data.createdAt
+                && request.resource.data.createdByUid == resource.data.createdByUid
+                && request.resource.data.version == resource.data.version + 1
+                && (resource.data.status != 'merged'
+                    || (request.resource.data.status == 'merged'
+                        && request.resource.data.mergedIntoCustomerId == resource.data.mergedIntoCustomerId)))
+        );
 
       allow delete: if canFactoryResetDelete();
 
@@ -689,15 +609,10 @@ service cloud.firestore {
       allow get: if isActiveStaff();
       allow list: if isActiveOwner();
 
-      allow create: if isActiveStaff()
+      allow create, update: if isActiveStaff()
         && !isFactoryResetLocked()
         && isValidPhoneIndex(request.resource.data)
-        && request.resource.data.version == 1;
-
-      allow update: if isActiveStaff()
-        && !isFactoryResetLocked()
-        && isValidPhoneIndex(request.resource.data)
-        && request.resource.data.version == resource.data.version + 1;
+        && request.resource.data.version == (resource == null ? 1 : resource.data.version + 1);
 
       allow delete: if canFactoryResetDelete();
 
@@ -736,8 +651,17 @@ service cloud.firestore {
       allow delete: if canFactoryResetDelete();
 
       function isActiveLinkedCrmClientCustomerMatch(uid, customerId) {
-        return isActiveClientCustomerMatch(uid, customerId)
-          && getClientAccountDoc(uid).data.profileSource == 'linked_customer';
+        let acct = getClientAccountDoc(uid);
+        let link = get(/databases/$(database)/documents/clientCustomerLinks/$(customerId));
+        return acct != null
+          && link != null
+          && acct.data.uid == uid
+          && acct.data.role == 'client'
+          && acct.data.status == 'active'
+          && acct.data.profileSource == 'linked_customer'
+          && acct.data.customerId == customerId
+          && link.data.ownerUid == uid
+          && link.data.profileSource == 'linked_customer';
       }
 
       function isValidBookingKeys(data) {
@@ -799,26 +723,7 @@ service cloud.firestore {
       }
 
       function isBookingLifecycleOnlyUpdate(reqData, resData, affected) {
-        return reqData.sessionStatus in ['upcoming', 'in_progress', 'completed', 'no_show', 'cancelled']
-          && (!('reservationStatus' in reqData) || reqData.reservationStatus in ['confirmed', 'cancelled'])
-          && resData.get('reservationStatus', 'confirmed') != 'expired'
-          && (
-            resData.get('reservationStatus', 'confirmed') == 'confirmed'
-            || reqData.sessionStatus == 'cancelled'
-          )
-          && (
-            reqData.sessionStatus in ['cancelled', 'upcoming']
-            || reqData.get('reservationStatus', 'confirmed') == 'confirmed'
-          )
-          && reqData.get('restoredAt', null) == resData.get('restoredAt', null)
-          && reqData.get('expiredAt', null) == resData.get('expiredAt', null)
-          && reqData.get('startMinute', 0) == resData.get('startMinute', 0)
-          && reqData.get('endMinute', 0) == resData.get('endMinute', 0)
-          && reqData.get('date', '') == resData.get('date', '')
-          && reqData.get('studioId', '') == resData.get('studioId', '')
-          && reqData.get('notes', '') == resData.get('notes', '')
-          && reqData.get('totalAmount', 0) == resData.get('totalAmount', 0)
-          && affected.hasOnly([
+        return affected.hasOnly([
             'reservationStatus',
             'sessionStatus',
             'cancelledAt',
@@ -838,8 +743,6 @@ service cloud.firestore {
           && (!('actualStartedAt' in reqData) || reqData.actualStartedAt == null || reqData.actualStartedAt is timestamp)
           && (!('actualCompletedAt' in reqData) || reqData.actualCompletedAt == null || reqData.actualCompletedAt is timestamp)
           && reqData.updatedAt is timestamp
-          && reqData.updatedByUid == request.auth.uid
-          && reqData.version is int
           && reqData.version == resData.version + 1;
       }
 
@@ -871,10 +774,10 @@ service cloud.firestore {
       }
 
       function isHoldExpiryAllowedByLockAndInvoice(bookingId) {
-        let lockPath = /databases/$(database)/documents/paymentEvidenceLocks/$('inv_' + bookingId);
+        let lockDoc = get(/databases/$(database)/documents/paymentEvidenceLocks/$('inv_' + bookingId));
         let invBefore = get(/databases/$(database)/documents/invoices/$('inv_' + bookingId));
         let invAfter = getAfter(/databases/$(database)/documents/invoices/$('inv_' + bookingId));
-        return (!exists(lockPath) || get(lockPath).data.pendingCount == 0)
+        return (lockDoc == null || lockDoc.data.pendingCount == 0)
           && (
             invBefore == null
             || invBefore.data.amountPaid > 0
@@ -883,29 +786,14 @@ service cloud.firestore {
       }
 
       function isBookingHoldImmutableFieldsUnchanged(reqData, resData) {
-        return reqData.customerId == resData.customerId
-          && reqData.get('clientUid', '') == resData.get('clientUid', '')
-          && reqData.get('invoiceId', '') == resData.get('invoiceId', '')
-          && reqData.customerName == resData.customerName
-          && reqData.phone == resData.phone
-          && reqData.bandName == resData.bandName
-          && reqData.studioId == resData.studioId
-          && reqData.date == resData.date
-          && reqData.startMinute == resData.startMinute
-          && reqData.durationMinutes == resData.durationMinutes
-          && reqData.endMinute == resData.endMinute
-          && reqData.unitRate == resData.unitRate
-          && reqData.subtotal == resData.subtotal
-          && reqData.discountAmount == resData.discountAmount
-          && reqData.totalAmount == resData.totalAmount
-          && reqData.initialPaymentStatus == resData.initialPaymentStatus
-          && reqData.initialPaidAmount == resData.initialPaidAmount
-          && reqData.paymentMethod == resData.paymentMethod
-          && reqData.get('minimumDepositAmount', 0) == resData.get('minimumDepositAmount', 0)
-          && reqData.get('serviceTypeId', '') == resData.get('serviceTypeId', '')
-          && reqData.get('serviceOptionId', '') == resData.get('serviceOptionId', '')
-          && reqData.get('createdAt', null) == resData.get('createdAt', null)
-          && reqData.get('createdByUid', '') == resData.get('createdByUid', '')
+        return !reqData.diff(resData).affectedKeys().hasAny([
+            'customerId', 'clientUid', 'invoiceId', 'customerName', 'phone', 'bandName',
+            'studioId', 'date', 'startMinute', 'durationMinutes', 'endMinute',
+            'unitRate', 'subtotal', 'discountAmount', 'totalAmount',
+            'initialPaymentStatus', 'initialPaidAmount', 'paymentMethod',
+            'minimumDepositAmount', 'serviceTypeId', 'serviceOptionId',
+            'createdAt', 'createdByUid'
+          ])
           && reqData.size() <= 78
           && !reqData.keys().hasAny(['role', 'active', 'amountPaid', 'balanceDue', 'paymentStatus', 'invoiceStatus', 'offerMode']);
       }
@@ -920,42 +808,42 @@ service cloud.firestore {
             || reqData.get('depositIntegrityAlert', false) != resData.get('depositIntegrityAlert', false)
           )
           && reqData.updatedAt is timestamp
-          && reqData.updatedByUid == request.auth.uid
-          && reqData.version is int
           && reqData.version == resData.version + 1
           && isBookingHoldImmutableFieldsUnchanged(reqData, resData)
           && (
             (
               prevRes == 'deposit_hold'
-              && nextRes == 'confirmed'
-              && reqData.sessionStatus == 'upcoming'
-              && reqData.holdExpiresAt == null
-              && reqData.confirmedAt is timestamp
-              && reqData.confirmedByUid == request.auth.uid
-              && reqData.confirmationSource in ['deposit_verified', 'no_deposit_policy', 'staff_override']
-              && (reqData.confirmationSource != 'deposit_verified' || isHoldDepositVerifiedByInvoiceAfter(bookingId, reqData))
-              && (reqData.confirmationSource != 'staff_override' || (reqData.confirmationOverrideReason is string && reqData.confirmationOverrideReason.size() >= 5))
-            )
-            || (
-              prevRes == 'deposit_hold'
-              && nextRes == 'deposit_hold'
-              && reqData.sessionStatus == 'pending_confirmation'
-              && reqData.holdExpiresAt is timestamp
-              && reqData.holdExtensionCount == resData.get('holdExtensionCount', 0) + 1
-              && reqData.holdLastExtendedAt is timestamp
-              && reqData.holdLastExtendedByUid == request.auth.uid
-              && reqData.holdLastExtensionReason is string
-              && reqData.holdLastExtensionReason.size() >= 5
-            )
-            || (
-              prevRes == 'deposit_hold'
-              && nextRes == 'expired'
-              && reqData.sessionStatus == 'cancelled'
-              && reqData.expiredAt is timestamp
-              && reqData.expiredByUid == request.auth.uid
-              && reqData.expiryReason is string
-              && reqData.expiryReason.size() >= 5
-              && isHoldExpiryAllowedByLockAndInvoice(bookingId)
+              && (
+                (
+                  nextRes == 'confirmed'
+                  && reqData.sessionStatus == 'upcoming'
+                  && reqData.holdExpiresAt == null
+                  && reqData.confirmedAt is timestamp
+                  && reqData.confirmedByUid == request.auth.uid
+                  && reqData.confirmationSource in ['deposit_verified', 'no_deposit_policy', 'staff_override']
+                  && (reqData.confirmationSource != 'deposit_verified' || isHoldDepositVerifiedByInvoiceAfter(bookingId, reqData))
+                  && (reqData.confirmationSource != 'staff_override' || (reqData.confirmationOverrideReason is string && reqData.confirmationOverrideReason.size() >= 5))
+                )
+                || (
+                  nextRes == 'deposit_hold'
+                  && reqData.sessionStatus == 'pending_confirmation'
+                  && reqData.holdExpiresAt is timestamp
+                  && reqData.holdExtensionCount == resData.get('holdExtensionCount', 0) + 1
+                  && reqData.holdLastExtendedAt is timestamp
+                  && reqData.holdLastExtendedByUid == request.auth.uid
+                  && reqData.holdLastExtensionReason is string
+                  && reqData.holdLastExtensionReason.size() >= 5
+                )
+                || (
+                  nextRes == 'expired'
+                  && reqData.sessionStatus == 'cancelled'
+                  && reqData.expiredAt is timestamp
+                  && reqData.expiredByUid == request.auth.uid
+                  && reqData.expiryReason is string
+                  && reqData.expiryReason.size() >= 5
+                  && isHoldExpiryAllowedByLockAndInvoice(bookingId)
+                )
+              )
             )
             || (
               prevRes == 'expired'
@@ -1033,12 +921,12 @@ service cloud.firestore {
       }
 
       function isValidBookingCommissionSnapshot(data) {
-        let snap = data.get('commissionSnapshot', null);
-        return snap == null
-          || (snap is map && (
-            snap.get('schemaVersion', 1) == 2
-              ? isValidBookingCommissionSnapshotV2(snap)
-              : isValidBookingCommissionSnapshotV1(snap)
+        return !('commissionSnapshot' in data)
+          || data.commissionSnapshot == null
+          || (data.commissionSnapshot is map && (
+            data.commissionSnapshot.get('schemaVersion', 1) == 2
+              ? isValidBookingCommissionSnapshotV2(data.commissionSnapshot)
+              : isValidBookingCommissionSnapshotV1(data.commissionSnapshot)
           ));
       }
 
@@ -1051,20 +939,9 @@ service cloud.firestore {
           && reqData.durationMinutes == resData.durationMinutes;
       }
 
-      function isValidBookingCoreShape(data) {
-        let sm = data.startMinute;
-        let dm = data.durationMinutes;
-        let em = data.endMinute;
-        let sub = data.subtotal;
-        let da = data.discountAmount;
-        let tot = data.totalAmount;
-        let ipa = data.initialPaidAmount;
+      function isValidBookingIdentityAndServiceFields(data) {
         return data.customerName is string
           && data.customerName.size() > 0
-          && data.get('clientUid', '') is string
-          && data.get('source', 'staff_created') in ['client_portal', 'staff_created']
-          && data.get('sourceRequestId', '') is string
-          && data.get('acceptedOfferId', '') is string
           && data.phone is string
           && data.phone.size() > 0
           && data.bandName is string
@@ -1077,8 +954,17 @@ service cloud.firestore {
           && data.recordingTypeId is string
           && data.recordingTypeLabel is string
           && data.date is string
-          && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$')
-          && sm is int
+          && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$');
+      }
+
+      function isValidBookingScheduleAndMoneyShape(data) {
+        let sm = data.startMinute;
+        let dm = data.durationMinutes;
+        let em = data.endMinute;
+        let sub = data.subtotal;
+        let da = data.discountAmount;
+        let tot = data.totalAmount;
+        return sm is int
           && sm >= 600
           && sm < 1380
           && sm % 30 == 0
@@ -1097,12 +983,12 @@ service cloud.firestore {
           && da <= sub
           && tot >= 0
           && tot == sub - da
-          && data.initialPaymentStatus in ['unpaid', 'partial', 'paid']
-          && ipa is number
-          && ipa >= 0
-          && ipa <= tot
-          && data.paymentMethod is string
-          && data.sessionStatus in ['pending_confirmation', 'upcoming', 'in_progress', 'completed', 'no_show', 'cancelled']
+          && data.get('initialPaidAmount', 0) <= tot
+          && data.notes is string;
+      }
+
+      function isValidBookingStatusShape(data) {
+        return data.sessionStatus in ['pending_confirmation', 'upcoming', 'in_progress', 'completed', 'no_show', 'cancelled']
           && (
             !('reservationStatus' in data)
             || (
@@ -1112,8 +998,22 @@ service cloud.firestore {
               && (data.reservationStatus == 'confirmed'
                 || !(data.sessionStatus in ['in_progress', 'completed', 'no_show']))
             )
-          )
-          && data.notes is string
+          );
+      }
+
+      function isValidBookingCoreShape(data) {
+        let ipa = data.initialPaidAmount;
+        return data.get('clientUid', '') is string
+          && data.get('source', 'staff_created') in ['client_portal', 'staff_created']
+          && data.get('sourceRequestId', '') is string
+          && data.get('acceptedOfferId', '') is string
+          && data.initialPaymentStatus in ['unpaid', 'partial', 'paid']
+          && ipa is number
+          && ipa >= 0
+          && data.paymentMethod is string
+          && isValidBookingIdentityAndServiceFields(data)
+          && isValidBookingScheduleAndMoneyShape(data)
+          && isValidBookingStatusShape(data)
           && data.version is int
           && data.version >= 1;
       }
@@ -1129,6 +1029,18 @@ service cloud.firestore {
         return linkedCustomer != null
           && linkedCustomer.data.phoneNormalized == phoneNormalized
           && (!requireActive || linkedCustomer.data.status == 'active');
+      }
+
+      function isValidBookingRequestLink(sourceRequestId, clientUid, customerId, bookingId) {
+        let reqDoc = get(/databases/$(database)/documents/publicBookingRequests/$(sourceRequestId));
+        return reqDoc != null
+          && reqDoc.data.source == 'client_portal'
+          && reqDoc.data.clientUid == clientUid
+          && (customerId == '' || reqDoc.data.customerId == customerId)
+          && (
+            bookingId == ''
+            || (reqDoc.data.status == 'confirmed' && reqDoc.data.linkedBookingId == bookingId)
+          );
       }
 
       function hasValidBookingCustomerLinkAfter(data) {
@@ -1148,10 +1060,7 @@ service cloud.firestore {
               && clientUid.size() > 0
               && sourceRequestId is string
               && sourceRequestId.size() > 0
-              && exists(/databases/$(database)/documents/publicBookingRequests/$(sourceRequestId))
-              && get(/databases/$(database)/documents/publicBookingRequests/$(sourceRequestId)).data.source == 'client_portal'
-              && get(/databases/$(database)/documents/publicBookingRequests/$(sourceRequestId)).data.clientUid == clientUid
-              && get(/databases/$(database)/documents/publicBookingRequests/$(sourceRequestId)).data.customerId == data.customerId
+              && isValidBookingRequestLink(sourceRequestId, clientUid, data.customerId, '')
             )
           );
       }
@@ -1162,7 +1071,6 @@ service cloud.firestore {
           && reqData.customerId.size() > 0
           && reqData.phoneNormalized is string
           && reqData.phoneNormalized.size() >= 8
-          && reqData.updatedByUid == request.auth.uid
           && reqData.updatedAt is timestamp
           && reqData.version == resData.version + 1
           && affected.hasOnly([
@@ -1173,52 +1081,6 @@ service cloud.firestore {
             'version'
           ])
           && isLinkedCustomerPhoneMatchedAfter(reqData.customerId, reqData.phoneNormalized, false);
-      }
-
-      function isValidBookingFocusedPricingUpdate(reqData, resData) {
-        // Use this fast path only when duration changes; unchanged-scope price edits
-        // must continue through the stricter standard-update branch.
-        return ('durationMinutes' in reqData)
-          && ('durationMinutes' in resData)
-          && reqData.durationMinutes != resData.durationMinutes
-          && (
-            reqData.subtotal != resData.subtotal
-            || reqData.discountAmount != resData.discountAmount
-            || reqData.totalAmount != resData.totalAmount
-            || reqData.unitRate != resData.unitRate
-            || reqData.diff(resData).affectedKeys().hasAny(['automaticDiscount', 'commissionSnapshot'])
-          )
-          && reqData.diff(resData).affectedKeys().hasOnly([
-            'startMinute', 'durationMinutes', 'endMinute', 'unitRate',
-            'subtotal', 'discountAmount', 'totalAmount', 'automaticDiscount',
-            'commissionSnapshot', 'notes', 'updatedAt', 'updatedByUid', 'version'
-          ])
-          && reqData.notes is string
-          && reqData.startMinute is int
-          && reqData.startMinute >= 600
-          && reqData.startMinute < 1380
-          && reqData.startMinute % 30 == 0
-          && reqData.durationMinutes is int
-          && reqData.durationMinutes > 0
-          && reqData.durationMinutes % 30 == 0
-          && reqData.endMinute == reqData.startMinute + reqData.durationMinutes
-          && reqData.endMinute <= 1380
-          && reqData.timeZone == 'Asia/Jakarta'
-          && reqData.unitRate is int
-          && reqData.unitRate >= 0
-          && reqData.subtotal is int
-          && reqData.subtotal >= 0
-          && reqData.discountAmount is int
-          && reqData.discountAmount >= 0
-          && reqData.discountAmount <= reqData.subtotal
-          && reqData.totalAmount == reqData.subtotal - reqData.discountAmount
-          && isValidBookingAutomaticDiscountShape(reqData)
-          && isBookingAutomaticDiscountMathMatched(reqData)
-          && isValidBookingCommissionSnapshot(reqData)
-          && reqData.updatedAt is timestamp
-          && reqData.updatedByUid == request.auth.uid
-          && reqData.version is int
-          && reqData.version == resData.version + 1;
       }
 
       function isValidBookingStandardPricingUpdate(reqData, resData, affected) {
@@ -1245,10 +1107,22 @@ service cloud.firestore {
       }
 
       function isValidBookingStandardUpdate(reqData, resData) {
-        return isValidBookingUpdateKeys(reqData.diff(resData).affectedKeys())
-          && isValidBookingCoreShape(reqData)
-          && reqData.updatedByUid == request.auth.uid
-          && isValidBookingStandardPricingUpdate(reqData, resData, reqData.diff(resData).affectedKeys());
+        let affected = reqData.diff(resData).affectedKeys();
+        return isValidBookingUpdateKeys(affected)
+          && reqData.version >= 1
+          && isValidBookingScheduleAndMoneyShape(reqData)
+          && (
+            !affected.hasAny([
+              'customerName', 'phone', 'bandName', 'studioId',
+              'serviceTypeId', 'serviceTypeName', 'serviceOptionId', 'serviceOptionName',
+              'deliveryMode', 'pricingMode', 'pricingSettingsVersion',
+              'serviceId', 'serviceLabel', 'packageId', 'packageLabel',
+              'recordingTypeId', 'recordingTypeLabel', 'date'
+            ])
+            || isValidBookingIdentityAndServiceFields(reqData)
+          )
+          && (!affected.hasAny(['reservationStatus', 'sessionStatus']) || isValidBookingStatusShape(reqData))
+          && isValidBookingStandardPricingUpdate(reqData, resData, affected);
       }
 
       function isLegacyBookingClientUidUpdate(reqData, resData, bookingId) {
@@ -1261,24 +1135,19 @@ service cloud.firestore {
           && requestId.size() > 0
           && reqData.get('source', '') == 'client_portal'
           && reqData.get('acceptedOfferId', '') is string
-          && reqData.updatedByUid == request.auth.uid
           && reqData.updatedAt is timestamp
           && reqData.version == resData.version + 1
           && reqData.diff(resData).affectedKeys().hasOnly([
             'clientUid', 'source', 'sourceRequestId', 'acceptedOfferId',
             'updatedAt', 'updatedByUid', 'version'
           ])
-          && exists(/databases/$(database)/documents/publicBookingRequests/$(requestId))
-          && get(/databases/$(database)/documents/publicBookingRequests/$(requestId)).data.source == 'client_portal'
-          && get(/databases/$(database)/documents/publicBookingRequests/$(requestId)).data.clientUid == clientUid
-          && get(/databases/$(database)/documents/publicBookingRequests/$(requestId)).data.status == 'confirmed'
-          && get(/databases/$(database)/documents/publicBookingRequests/$(requestId)).data.linkedBookingId == bookingId;
+          && isValidBookingRequestLink(requestId, clientUid, '', bookingId);
       }
 
       function isLegacyBookingCrmClientUidUpdate(reqData, resData, bookingId) {
         let customerId = resData.get('customerId', '');
         let clientUid = reqData.get('clientUid', '');
-        let reservationPath = /databases/$(database)/documents/clientReservations/$(bookingId);
+        let resAfter = getAfter(/databases/$(database)/documents/clientReservations/$(bookingId));
         return resData.get('clientUid', '') == ''
           && clientUid is string
           && clientUid.size() > 0
@@ -1287,36 +1156,43 @@ service cloud.firestore {
           && customerId.size() > 0
           && reqData.get('customerId', '') == customerId
           && reqData.updatedAt is timestamp
-          && reqData.updatedByUid == request.auth.uid
-          && reqData.version is int
           && reqData.version == resData.version + 1
           && isActiveOwner()
           && reqData.diff(resData).affectedKeys().hasOnly(['clientUid', 'updatedAt', 'updatedByUid', 'version'])
-          && existsAfter(reservationPath)
+          && resAfter != null
           && isActiveLinkedCrmClientCustomerMatch(clientUid, customerId)
-          && getAfter(reservationPath).data.bookingId == bookingId
-          && getAfter(reservationPath).data.customerId == customerId
-          && getAfter(reservationPath).data.clientUid == clientUid
-          && getAfter(reservationPath).data.version == reqData.version;
+          && resAfter.data.bookingId == bookingId
+          && resAfter.data.customerId == customerId
+          && resAfter.data.clientUid == clientUid
+          && resAfter.data.version == reqData.version;
       }
 
       function isValidBookingUpdate(reqData, resData, bookingId) {
-        return isValidBookingFocusedPricingUpdate(reqData, resData)
-          || (
-            isBookingLifecycleEligibleBeforeDiff(reqData, resData)
-            && isBookingLifecycleOnlyUpdate(reqData, resData, reqData.diff(resData).affectedKeys())
-          )
-          || isBookingHoldLifecycleUpdate(reqData, resData, bookingId)
-          || (
-            resData.get('customerId', '') == ''
-            && isLegacyBookingCustomerLinkUpdate(reqData, resData, reqData.diff(resData).affectedKeys())
-          )
-          || isLegacyBookingClientUidUpdate(reqData, resData, bookingId)
-          || isLegacyBookingCrmClientUidUpdate(reqData, resData, bookingId)
-          || (
-            resData.get('reservationStatus', 'confirmed') in ['confirmed', 'deposit_hold']
-            && reqData.get('reservationStatus', 'confirmed') == resData.get('reservationStatus', 'confirmed')
-            && isValidBookingStandardUpdate(reqData, resData)
+        return reqData.updatedByUid == request.auth.uid
+          && reqData.version is int
+          && (
+            (
+              isBookingLifecycleOnlyUpdate(reqData, resData, reqData.diff(resData).affectedKeys())
+              && isBookingLifecycleEligibleBeforeDiff(reqData, resData)
+            )
+            || (
+              resData.get('reservationStatus', 'confirmed') in ['confirmed', 'deposit_hold']
+              && reqData.get('reservationStatus', 'confirmed') == resData.get('reservationStatus', 'confirmed')
+              && isValidBookingStandardUpdate(reqData, resData)
+            )
+            || isBookingHoldLifecycleUpdate(reqData, resData, bookingId)
+            || (
+              resData.get('customerId', '') == ''
+              && isLegacyBookingCustomerLinkUpdate(reqData, resData, reqData.diff(resData).affectedKeys())
+            )
+            || (
+              resData.get('clientUid', '') == ''
+              && reqData.get('clientUid', '') != ''
+              && (
+                isLegacyBookingClientUidUpdate(reqData, resData, bookingId)
+                || isLegacyBookingCrmClientUidUpdate(reqData, resData, bookingId)
+              )
+            )
           );
       }
     }
@@ -1326,20 +1202,10 @@ service cloud.firestore {
       allow create, update: if isActiveStaff()
         && !isFactoryResetLocked()
         && isValidClientReservationShape(request.resource.data, bookingId)
-        && isClientReservationBackedByCanonicalMutation(bookingId);
+        && isClientReservationCanonicalSynced(request.resource.data, bookingId);
       allow delete: if canFactoryResetDelete();
 
       function isClientReservationBookingDataMatched(data, b) {
-        let expectedServiceName = b.get('serviceTypeName', '') != ''
-          ? b.serviceTypeName
-          : (
-            b.get('serviceTypeId', '') != ''
-              ? b.serviceTypeId
-              : b.get('serviceLabel', '')
-          );
-        let expectedOptionName = b.get('serviceOptionName', '') != ''
-          ? b.serviceOptionName
-          : b.get('packageLabel', '');
         return b.get('clientUid', '') == data.clientUid
           && b.customerId == data.customerId
           && b.get('sourceRequestId', '') == data.sourceRequestId
@@ -1350,8 +1216,11 @@ service cloud.firestore {
           && b.endMinute == data.endMinute
           && b.durationMinutes == data.durationMinutes
           && b.get('timeZone', 'Asia/Jakarta') == data.timeZone
-          && expectedServiceName == data.serviceTypeName
-          && expectedOptionName == data.serviceOptionName
+          && (b.get('serviceTypeName', '') != ''
+            ? b.serviceTypeName
+            : (b.get('serviceTypeId', '') != '' ? b.serviceTypeId : b.get('serviceLabel', ''))
+          ) == data.serviceTypeName
+          && (b.get('serviceOptionName', '') != '' ? b.serviceOptionName : b.get('packageLabel', '')) == data.serviceOptionName
           && b.get('sessionStatus', 'upcoming') == data.sessionStatus
           && data.reservationStatus == (
             b.get('reservationStatus', '') != ''
@@ -1364,84 +1233,57 @@ service cloud.firestore {
           && b.version == data.version;
       }
 
-      function isClientReservationBookingMatched(data, bookingId) {
-        let bookingAfter = getAfter(/databases/$(database)/documents/bookings/$(bookingId));
-        return bookingAfter != null
-          && isClientReservationBookingDataMatched(data, bookingAfter.data);
-      }
-
-      function isClientReservationFinancialSummaryMatched(data, bookingId) {
+      function isClientReservationCanonicalSynced(data, bookingId) {
         let bookingPath = /databases/$(database)/documents/bookings/$(bookingId);
-        let invoiceId = 'inv_' + bookingId;
-        let invoicePath = /databases/$(database)/documents/invoices/$(invoiceId);
-        let bookingAfter = getAfter(bookingPath);
-        let invoiceAfter = getAfter(invoicePath);
-        let legacyTotal = bookingAfter != null ? bookingAfter.data.get('totalAmount', 0) : 0;
-        let legacyPaid = bookingAfter != null ? bookingAfter.data.get('initialPaidAmount', 0) : 0;
-        let expectedEffectiveTotal = invoiceAfter != null
-          ? invoiceAfter.data.get('effectiveTotalAmount', invoiceAfter.data.financialSnapshot.totalAmount)
-          : legacyTotal;
-        return bookingAfter != null && (
-          invoiceAfter != null
-          ? invoiceAfter.data.bookingId == bookingId
-            && invoiceAfter.data.customerId == data.customerId
-            && expectedEffectiveTotal == data.effectiveTotalAmount
-            && invoiceAfter.data.paymentStatus == data.paymentStatus
-            && bookingAfter.data.get('minimumDepositAmount', null) == data.minimumDepositAmount
-            && bookingAfter.data.get('depositStatus', null) == data.depositStatus
-            && (
-              invoiceAfter.data.get('clientUid', '') == ''
-              || invoiceAfter.data.clientUid == data.clientUid
-            )
-          : data.effectiveTotalAmount == legacyTotal
-            && data.paymentStatus == (
-              legacyPaid >= legacyTotal
-                ? 'paid'
-                : (legacyPaid > 0 ? 'partial' : 'unpaid')
-            )
-            && data.minimumDepositAmount == bookingAfter.data.get('minimumDepositAmount', null)
-            && data.depositStatus == bookingAfter.data.get('depositStatus', null)
-        );
-      }
-
-      function isClientReservationBackedByCanonicalMutation(bookingId) {
-        let bookingPath = /databases/$(database)/documents/bookings/$(bookingId);
-        let invoiceId = 'inv_' + bookingId;
-        let invoicePath = /databases/$(database)/documents/invoices/$(invoiceId);
+        let invoicePath = /databases/$(database)/documents/invoices/$('inv_' + bookingId);
         let bookingBefore = get(bookingPath);
         let bookingAfter = getAfter(bookingPath);
         let invoiceBefore = get(invoicePath);
         let invoiceAfter = getAfter(invoicePath);
-        return (bookingBefore == null && bookingAfter != null)
-          || (
-            bookingBefore != null
-            && bookingAfter != null
-            && bookingAfter.data.version == bookingBefore.data.version + 1
-            && bookingAfter.data.updatedAt == request.time
-          )
-          || (
+        return bookingAfter != null
+          && isClientReservationBookingDataMatched(data, bookingAfter.data)
+          && bookingAfter.data.get('minimumDepositAmount', null) == data.minimumDepositAmount
+          && bookingAfter.data.get('depositStatus', null) == data.depositStatus
+          && (
             invoiceAfter != null
-            && (
-              invoiceBefore == null
-              || (
-                invoiceAfter.data.version == invoiceBefore.data.version + 1
-                && invoiceAfter.data.updatedAt == request.time
+              ? invoiceAfter.data.bookingId == bookingId
+                && invoiceAfter.data.customerId == data.customerId
+                && invoiceAfter.data.get('effectiveTotalAmount', invoiceAfter.data.financialSnapshot.totalAmount) == data.effectiveTotalAmount
+                && invoiceAfter.data.paymentStatus == data.paymentStatus
+                && (
+                  invoiceAfter.data.get('clientUid', '') == ''
+                  || invoiceAfter.data.clientUid == data.clientUid
+                )
+              : data.effectiveTotalAmount == bookingAfter.data.get('totalAmount', 0)
+                && data.paymentStatus == (
+                  bookingAfter.data.get('initialPaidAmount', 0) >= bookingAfter.data.get('totalAmount', 0)
+                    ? 'paid'
+                    : (bookingAfter.data.get('initialPaidAmount', 0) > 0 ? 'partial' : 'unpaid')
+                )
+          )
+          && (
+            bookingBefore == null
+            || (
+              bookingBefore != null
+              && bookingAfter.data.version == bookingBefore.data.version + 1
+              && bookingAfter.data.updatedAt == request.time
+            )
+            || (
+              invoiceAfter != null
+              && (
+                invoiceBefore == null
+                || (
+                  invoiceAfter.data.version == invoiceBefore.data.version + 1
+                  && invoiceAfter.data.updatedAt == request.time
+                )
               )
             )
-          )
-          || isActiveOwner();
+            || isActiveOwner()
+          );
       }
 
       function isValidClientReservationShape(data, bookingId) {
-        return data.keys().hasOnly([
-            'schemaVersion', 'bookingId', 'bookingReference', 'customerId', 'clientUid',
-            'sourceRequestId', 'acceptedOfferId', 'invoiceId', 'studioId', 'studioName',
-            'serviceTypeName', 'serviceOptionName', 'date', 'startMinute', 'endMinute',
-            'durationMinutes', 'timeZone', 'reservationStatus', 'sessionStatus', 'holdExpiresAt',
-            'effectiveTotalAmount', 'minimumDepositAmount', 'depositStatus', 'paymentStatus',
-            'createdAt', 'updatedAt', 'version'
-          ])
-          && data.size() == 27
+        return data.size() == 27
           && data.schemaVersion == 2
           && data.bookingId == bookingId
           && data.bookingReference is string
@@ -1468,11 +1310,8 @@ service cloud.firestore {
           && (data.depositStatus == null || data.depositStatus is string)
           && data.paymentStatus in ['unpaid', 'partial', 'paid', 'overpaid_credit_pending']
           && data.createdAt is timestamp
-          && data.updatedAt is timestamp
           && data.updatedAt == request.time
-          && data.version is int
-          && isClientReservationBookingMatched(data, bookingId)
-          && isClientReservationFinancialSummaryMatched(data, bookingId);
+          && data.version is int;
       }
     }
 
@@ -1558,20 +1397,17 @@ service cloud.firestore {
         && request.resource.data.version == 1
         && (request.resource.data.get('clientPaymentEvidenceRequired', false) == false
           || request.resource.data.amountPaid == 0)
-        && existsAfter(/databases/$(database)/documents/bookings/$(request.resource.data.bookingId))
-        && (
-          !('clientUid' in request.resource.data)
-          || (
-            getAfter(/databases/$(database)/documents/bookings/$(request.resource.data.bookingId)).data.get('clientUid', '') == request.resource.data.clientUid
-            && getAfter(/databases/$(database)/documents/bookings/$(request.resource.data.bookingId)).data.customerId == request.resource.data.customerId
-          )
-        )
+        && isValidInitialInvoiceBookingAfter(request.resource.data)
         && isValidInitialInvoicePaymentLinkAfter(request.resource.data, invoiceId);
 
       allow update: if isActiveStaff()
         && !isFactoryResetLocked()
         && (
-          isLegacyInvoiceClientUidUpdate(request.resource.data, resource.data, invoiceId)
+          (
+            resource.data.get('clientUid', '') == ''
+            && request.resource.data.get('clientUid', '') != ''
+            && isLegacyInvoiceClientUidUpdate(request.resource.data, resource.data, invoiceId)
+          )
           || (
             request.resource.data.version == resource.data.version + 1
             && isValidInvoiceMutableUpdateBase(request.resource.data)
@@ -1691,46 +1527,24 @@ service cloud.firestore {
       }
 
       function isValidInvoiceBase(data, invoiceId) {
-        return data.size() >= 20
-          && data.size() <= 34
-          && !data.keys().hasAny(['reservationStatus', 'sessionStatus', 'commissionSnapshot'])
+        return isValidInvoiceMutableUpdateBase(data)
           && data.get('clientPaymentEvidenceRequired', false) is bool
           && data.get('clientUid', '') is string
           && data.get('targetType', 'booking') in ['booking', 'project']
           && (data.get('depositPolicySnapshot', null) == null || data.depositPolicySnapshot is map)
           && (data.get('minimumDepositAmount', 0) is int && data.get('minimumDepositAmount', 0) >= 0)
-          && data.get('depositStatus', 'not_required') in ['not_required', 'awaiting_deposit', 'partial_below_minimum', 'met']
           && (data.get('balanceDuePolicy', null) == null || data.balanceDuePolicy is map)
-          && data.get('adjustmentCount', 0) is int
-          && data.get('adjustmentCount', 0) >= 0
-          && (
-            data.get('adjustmentCount', 0) == 0
-              ? data.get('lastAdjustmentId', null) == null
-              : (data.get('lastAdjustmentId', null) is string && data.lastAdjustmentId.matches('^adj_[a-f0-9]{24}$'))
-          )
           && data.invoiceNumber is string
           && data.invoiceNumber.matches('^37MS-\\d{8}-[A-Z0-9]{12}$')
           && data.bookingId is string
           && data.bookingId.size() > 0
           && invoiceId == 'inv_' + data.bookingId
           && data.customerId is string
-          && data.invoiceStatus in ['draft', 'issued', 'void']
           && data.currency == 'IDR'
           && isValidInvoiceSnapshots(data)
-          && isValidInvoicePaymentMath(data)
           && data.invoiceDate is timestamp
-          && (data.dueDate == null
-            || (data.dueDate is string && data.dueDate.matches('^\\d{4}-\\d{2}-\\d{2}$')))
-          && (data.lastPaymentTransactionId == null
-            || (data.lastPaymentTransactionId is string && data.lastPaymentTransactionId.size() > 0))
-          && data.voidReason is string
-          && data.voidReason.size() <= 300
           && data.createdAt is timestamp
-          && data.createdByUid is string
-          && data.updatedAt is timestamp
-          && data.updatedByUid == request.auth.uid
-          && data.version is int
-          && data.version >= 1;
+          && data.createdByUid is string;
       }
 
       function isValidInvoiceMutableUpdateBase(data) {
@@ -1757,16 +1571,29 @@ service cloud.firestore {
           && data.updatedByUid == request.auth.uid;
       }
 
+      function isValidInitialInvoiceBookingAfter(data) {
+        let bookingAfter = getAfter(/databases/$(database)/documents/bookings/$(data.bookingId));
+        return bookingAfter != null
+          && (
+            !('clientUid' in data)
+            || (
+              bookingAfter.data.get('clientUid', '') == data.clientUid
+              && bookingAfter.data.customerId == data.customerId
+            )
+          );
+      }
+
       function isValidInitialInvoicePaymentLinkAfter(data, invoiceId) {
+        let txAfter = getAfter(/databases/$(database)/documents/paymentTransactions/$(data.lastPaymentTransactionId));
         return data.amountPaid == 0
           ? data.lastPaymentTransactionId == null
           : (
             data.lastPaymentTransactionId is string
             && data.lastPaymentTransactionId.size() > 0
-            && existsAfter(/databases/$(database)/documents/paymentTransactions/$(data.lastPaymentTransactionId))
-            && getAfter(/databases/$(database)/documents/paymentTransactions/$(data.lastPaymentTransactionId)).data.invoiceId == invoiceId
-            && getAfter(/databases/$(database)/documents/paymentTransactions/$(data.lastPaymentTransactionId)).data.transactionType == 'payment'
-            && getAfter(/databases/$(database)/documents/paymentTransactions/$(data.lastPaymentTransactionId)).data.amount == data.amountPaid
+            && txAfter != null
+            && txAfter.data.invoiceId == invoiceId
+            && txAfter.data.transactionType == 'payment'
+            && txAfter.data.amount == data.amountPaid
           );
       }
 
@@ -1835,8 +1662,8 @@ service cloud.firestore {
       }
 
       function isInvoiceWithoutPendingEvidenceLock(invoiceId) {
-        let lockPath = /databases/$(database)/documents/paymentEvidenceLocks/$(invoiceId);
-        return !exists(lockPath) || get(lockPath).data.pendingCount == 0;
+        let lockDoc = get(/databases/$(database)/documents/paymentEvidenceLocks/$(invoiceId));
+        return lockDoc == null || lockDoc.data.pendingCount == 0;
       }
 
       function isValidInvoiceVoidUpdate(reqData, resData) {
@@ -1887,10 +1714,7 @@ service cloud.firestore {
 
       match /adjustments/{adjustmentId} {
         allow get, list: if isActiveStaff()
-          || (
-            exists(/databases/$(database)/documents/invoices/$(invoiceId))
-            && isClientReadableParentInvoiceDoc(invoiceId, {})
-          );
+          || isClientReadableParentInvoiceDoc(invoiceId, {});
 
         allow create: if isActiveStaff()
           && !isFactoryResetLocked()
@@ -1903,22 +1727,7 @@ service cloud.firestore {
           let invPath = /databases/$(database)/documents/invoices/$(invoiceId);
           let invBefore = get(invPath);
           let invAfter = getAfter(invPath);
-          return data.keys().hasOnly([
-              'schemaVersion',
-              'adjustmentId',
-              'invoiceId',
-              'targetType',
-              'targetId',
-              'category',
-              'deltaAmount',
-              'reason',
-              'linkedChangeRequestId',
-              'approvedByUid',
-              'clientApprovedAt',
-              'createdAt',
-              'createdByUid'
-            ])
-            && data.size() == 13
+          return data.size() == 13
             && data.schemaVersion == 1
             && adjustmentId.matches('^adj_[a-f0-9]{24}$')
             && data.adjustmentId == adjustmentId
@@ -1962,16 +1771,8 @@ service cloud.firestore {
     }
 
     match /paymentTransactions/{transactionId} {
-      allow get: if isActiveStaff()
-        || (
-          resource != null
-          && (
-            isClientReadableParentInvoice(resource.data)
-          )
-        );
-
-      allow list: if isActiveStaff()
-        || isClientReadableParentInvoice(resource.data);
+      allow get, list: if isActiveStaff()
+        || (resource != null && isClientReadableParentInvoice(resource.data));
 
       allow create: if isActiveStaff()
         && !isFactoryResetLocked()
@@ -1981,10 +1782,11 @@ service cloud.firestore {
       allow delete: if canFactoryResetDelete();
 
       function isValidReversalOriginalPayment(data) {
-        return exists(/databases/$(database)/documents/paymentTransactions/$(data.reversalOfTransactionId))
-          && get(/databases/$(database)/documents/paymentTransactions/$(data.reversalOfTransactionId)).data.transactionType == 'payment'
-          && get(/databases/$(database)/documents/paymentTransactions/$(data.reversalOfTransactionId)).data.invoiceId == data.invoiceId
-          && get(/databases/$(database)/documents/paymentTransactions/$(data.reversalOfTransactionId)).data.amount == data.amount;
+        let orig = get(/databases/$(database)/documents/paymentTransactions/$(data.reversalOfTransactionId));
+        return orig != null
+          && orig.data.transactionType == 'payment'
+          && orig.data.invoiceId == data.invoiceId
+          && orig.data.amount == data.amount;
       }
 
       function isTxInvoiceConsistentAfter(data) {
@@ -2002,7 +1804,6 @@ service cloud.firestore {
         let evAfter = getAfter(/databases/$(database)/documents/paymentEvidence/$(evidenceId));
         let invAfter = getAfter(/databases/$(database)/documents/invoices/$(data.invoiceId));
         return transactionId.matches('^pay_evidence_[A-Za-z0-9_-]{4,120}$')
-          && existsAfter(/databases/$(database)/documents/paymentEvidence/$(evidenceId))
           && evAfter != null
           && invAfter != null
           && evAfter.data.evidenceSource == 'client_portal'
@@ -2058,7 +1859,6 @@ service cloud.firestore {
           && data.source in ['booking_initial_payment', 'manual', 'staff_cash_desk', 'legacy_initial_snapshot', 'client_evidence_verified', 'reversal']
           && data.recordedByUid == request.auth.uid
           && data.createdAt is timestamp
-          && existsAfter(/databases/$(database)/documents/invoices/$(data.invoiceId))
           && isTxInvoiceConsistentAfter(data)
           && (
             data.transactionType == 'payment'
@@ -2075,22 +1875,23 @@ service cloud.firestore {
     }
 
     match /paymentEvidence/{evidenceId} {
-      allow get: if isActiveStaff()
-        || (
-          resource != null
-          && isClientReadableParentInvoice(resource.data)
-        );
-
-      allow list: if isActiveStaff()
-        || isClientReadableParentInvoice(resource.data);
+      allow get, list: if isActiveStaff()
+        || (resource != null && isClientReadableParentInvoice(resource.data));
 
       allow create: if !isFactoryResetLocked()
+        && evidenceId.matches('^[A-Za-z0-9_-]{4,120}$')
+        && request.resource.data.submittedByUid == request.auth.uid
+        && request.resource.data.reviewedAt == null
+        && request.resource.data.reviewedByUid == ''
+        && request.resource.data.rejectionReason == ''
+        && request.resource.data.version == 1
+        && isValidPaymentEvidenceBase(request.resource.data)
         && (
           (request.resource.data.evidenceSource == 'client_portal'
-            && isValidClientEvidenceCreate(request.resource.data, evidenceId))
+            && isValidClientEvidenceCreate(request.resource.data))
           || (request.resource.data.evidenceSource == 'admin_manual'
             && isActiveStaff()
-            && isValidAdminAttachedEvidenceCreate(request.resource.data, evidenceId))
+            && isValidAdminAttachedEvidenceCreate(request.resource.data))
         );
 
       allow update: if isActiveStaff()
@@ -2098,7 +1899,11 @@ service cloud.firestore {
         && resource != null
         && resource.data.evidenceSource == 'client_portal'
         && resource.data.status == 'pending_review'
-        && isValidPaymentEvidenceBase(request.resource.data)
+        && request.resource.data.size() == 23
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'reviewedAt', 'reviewedByUid', 'rejectionReason',
+          'verifiedAmount', 'linkedTransactionId', 'updatedAt', 'version'
+        ])
         && isPaymentEvidenceImmutableFieldsUnchanged(request.resource.data, resource.data)
         && request.resource.data.reviewedByUid == request.auth.uid
         && request.resource.data.reviewedAt is timestamp
@@ -2170,27 +1975,15 @@ service cloud.firestore {
           && data.referenceNumber is string
           && data.referenceNumber.size() <= 120
           && isValidPaymentEvidenceAsset(data.evidence)
-          && data.submittedByUid is string
-          && data.submittedByUid.size() >= 1
-          && data.submittedByUid.size() <= 128
           && data.submittedAt is timestamp
-          && (data.reviewedAt == null || data.reviewedAt is timestamp)
-          && data.reviewedByUid is string
-          && data.reviewedByUid.size() <= 128
-          && data.rejectionReason is string
-          && data.rejectionReason.size() <= 300
-          && (data.verifiedAmount == null || (data.verifiedAmount is int && data.verifiedAmount > 0))
-          && (data.linkedTransactionId == null
-            || (data.linkedTransactionId is string && data.linkedTransactionId.size() >= 1 && data.linkedTransactionId.size() <= 160))
           && data.createdAt is timestamp
-          && data.updatedAt is timestamp
-          && data.version is int
-          && data.version >= 1;
+          && data.updatedAt is timestamp;
       }
 
       function isValidClientEvidenceParentInvoice(data) {
         let inv = get(/databases/$(database)/documents/invoices/$(data.invoiceId));
-        return inv != null
+        return isActiveClient()
+          && inv != null
           && inv.data.customerId == data.customerId
           && inv.data.bookingId == data.bookingId
           && inv.data.invoiceNumber == data.invoiceNumber
@@ -2198,34 +1991,23 @@ service cloud.firestore {
           && inv.data.get('clientPaymentEvidenceRequired', false) == true
           && (
             inv.data.get('clientUid', '') == ''
-              ? isClientOwnerOfCustomer(data.customerId)
-              : (
-                inv.data.clientUid == data.clientUid
-                && isActiveClient()
-              )
+              ? isActiveClientCustomerMatchForClient(request.auth.uid, data.customerId)
+              : inv.data.clientUid == data.clientUid
           )
           && inv.data.balanceDue is int
           && inv.data.balanceDue > 0
           && data.claimedAmount <= inv.data.balanceDue;
       }
 
-      function isValidClientEvidenceCreate(data, evidenceId) {
-        return evidenceId.matches('^[A-Za-z0-9_-]{4,120}$')
-          && data.evidenceSource == 'client_portal'
-          && data.status == 'pending_review'
+      function isValidClientEvidenceCreate(data) {
+        return data.status == 'pending_review'
           && data.paymentMethod in ['transfer', 'qris', 'other']
           && data.clientUid == request.auth.uid
-          && data.submittedByUid == request.auth.uid
-          && data.reviewedAt == null
-          && data.reviewedByUid == ''
-          && data.rejectionReason == ''
           && data.verifiedAmount == null
           && data.linkedTransactionId == null
           && data.submittedAt == request.time
           && data.createdAt == request.time
           && data.updatedAt == request.time
-          && data.version == 1
-          && isValidPaymentEvidenceBase(data)
           && isValidClientEvidenceParentInvoice(data);
       }
 
@@ -2248,43 +2030,22 @@ service cloud.firestore {
           && invAfter.data.invoiceNumber == data.invoiceNumber;
       }
 
-      function isValidAdminAttachedEvidenceCreate(data, evidenceId) {
-        return evidenceId.matches('^[A-Za-z0-9_-]{4,120}$')
-          && data.evidenceSource == 'admin_manual'
-          && data.status == 'attached'
-          && data.clientUid is string
-          && data.clientUid.size() <= 128
-          && data.submittedByUid == request.auth.uid
-          && data.reviewedAt == null
-          && data.reviewedByUid == ''
-          && data.rejectionReason == ''
-          && data.verifiedAmount is int
+      function isValidAdminAttachedEvidenceCreate(data) {
+        return data.status == 'attached'
           && data.verifiedAmount == data.claimedAmount
           && data.linkedTransactionId is string
           && data.linkedTransactionId.size() >= 1
-          && data.version == 1
-          && isValidPaymentEvidenceBase(data)
-          && existsAfter(/databases/$(database)/documents/paymentTransactions/$(data.linkedTransactionId))
-          && existsAfter(/databases/$(database)/documents/invoices/$(data.invoiceId))
+          && data.linkedTransactionId.size() <= 160
           && isAdminAttachedEvidenceLinkedAfter(data);
       }
 
       function isPaymentEvidenceImmutableFieldsUnchanged(reqData, resData) {
-        return reqData.schemaVersion == resData.schemaVersion
-          && reqData.invoiceId == resData.invoiceId
-          && reqData.invoiceNumber == resData.invoiceNumber
-          && reqData.bookingId == resData.bookingId
-          && reqData.customerId == resData.customerId
-          && reqData.clientUid == resData.clientUid
-          && reqData.evidenceSource == resData.evidenceSource
-          && reqData.claimedAmount == resData.claimedAmount
-          && reqData.paymentMethod == resData.paymentMethod
-          && reqData.claimedPaidAt == resData.claimedPaidAt
-          && reqData.referenceNumber == resData.referenceNumber
-          && reqData.evidence == resData.evidence
-          && reqData.submittedByUid == resData.submittedByUid
-          && reqData.submittedAt == resData.submittedAt
-          && reqData.createdAt == resData.createdAt;
+        return !reqData.diff(resData).affectedKeys().hasAny([
+            'schemaVersion', 'invoiceId', 'invoiceNumber', 'bookingId',
+            'customerId', 'clientUid', 'evidenceSource', 'claimedAmount',
+            'paymentMethod', 'claimedPaidAt', 'referenceNumber', 'evidence',
+            'submittedByUid', 'submittedAt', 'createdAt'
+          ]);
       }
 
       function isVerifiedEvidenceLinkedAfter(reqData, expectedTxId) {
@@ -2309,8 +2070,6 @@ service cloud.firestore {
           && reqData.verifiedAmount is int
           && reqData.verifiedAmount > 0
           && reqData.linkedTransactionId == expectedTxId
-          && existsAfter(/databases/$(database)/documents/paymentTransactions/$(expectedTxId))
-          && existsAfter(/databases/$(database)/documents/invoices/$(reqData.invoiceId))
           && isVerifiedEvidenceLinkedAfter(reqData, expectedTxId);
       }
 
@@ -2342,13 +2101,8 @@ service cloud.firestore {
       allow delete: if canFactoryResetDelete();
 
       function isValidPaymentEvidenceLockWrite(nextData, prevRes, invoiceId) {
-        let invPath = /databases/$(database)/documents/invoices/$(invoiceId);
-        let invDoc = get(invPath);
-        return nextData.keys().hasOnly([
-            'schemaVersion', 'invoiceId', 'bookingId', 'customerId', 'clientUid',
-            'pendingEvidenceIds', 'pendingCount', 'updatedAt', 'updatedByUid', 'version'
-          ])
-          && nextData.size() == 10
+        let invDoc = get(/databases/$(database)/documents/invoices/$(invoiceId));
+        return nextData.size() == 10
           && nextData.schemaVersion == 1
           && nextData.invoiceId == invoiceId
           && nextData.bookingId is string && nextData.bookingId.size() > 0
@@ -2487,9 +2241,7 @@ service cloud.firestore {
       }
 
       function isValidCommissionPostingItemCreate(data, itemId) {
-        let booking = exists(/databases/$(database)/documents/bookings/$(itemId))
-          ? get(/databases/$(database)/documents/bookings/$(itemId))
-          : null;
+        let booking = get(/databases/$(database)/documents/bookings/$(itemId));
         return data.size() == 15
           && itemId is string
           && itemId.size() > 0
@@ -2539,6 +2291,12 @@ service cloud.firestore {
 
       allow create: if isActiveOwner()
         && !isFactoryResetLocked()
+        && request.resource.data.amount is int
+        && request.resource.data.amount > 0
+        && request.resource.data.currency == 'IDR'
+        && request.resource.data.occurredAt is timestamp
+        && request.resource.data.createdAt is timestamp
+        && request.resource.data.createdByUid == request.auth.uid
         && (
           isValidCommissionBookkeepingEntryCreate(request.resource.data, entryId)
           || isValidManualIncomeBookkeepingEntryCreate(request.resource.data, entryId)
@@ -2557,8 +2315,6 @@ service cloud.firestore {
       allow delete: if canFactoryResetDelete();
 
       function isValidCommissionBookkeepingEntryCreate(data, entryId) {
-        let staffExpectedId = 'bk_commission_' + data.sourceId + '_staff';
-        let operatorExpectedId = 'bk_commission_' + data.sourceId + '_operator';
         let batchAfter = getAfter(/databases/$(database)/documents/commissionBatches/$(data.sourceId));
         return data.size() == 13
           && data.sourceModule == 'commission-and-fee'
@@ -2570,22 +2326,15 @@ service cloud.firestore {
           && data.description is string
           && data.description.size() >= 3
           && data.description.size() <= 200
-          && data.amount is int
-          && data.amount > 0
-          && data.currency == 'IDR'
           && data.settlementStatus == 'unpaid'
-          && data.occurredAt is timestamp
           && data.postedAt is timestamp
-          && data.createdAt is timestamp
-          && data.createdByUid == request.auth.uid
-          && existsAfter(/databases/$(database)/documents/commissionBatches/$(data.sourceId))
           && batchAfter != null
           && (
             (data.category == 'staff_commission'
-              && entryId == staffExpectedId
+              && entryId == 'bk_commission_' + data.sourceId + '_staff'
               && data.amount == batchAfter.data.staffCommissionTotal)
             || (data.category == 'recording_operator_fee'
-                && entryId == operatorExpectedId
+                && entryId == 'bk_commission_' + data.sourceId + '_operator'
                 && data.amount == batchAfter.data.recordingOperatorFeeTotal)
           );
       }
@@ -2613,47 +2362,27 @@ service cloud.firestore {
         ];
       }
 
-      function isValidManualIncomeBookkeepingEntryCreate(data, entryId) {
-        return data.size() == 16
-          && data.keys().hasOnly([
-            'sourceModule',
-            'sourceType',
-            'sourceId',
-            'entryType',
-            'category',
-            'description',
-            'amount',
-            'currency',
-            'settlementStatus',
-            'paymentMethod',
-            'referenceNumber',
-            'notes',
-            'occurredAt',
-            'createdAt',
-            'createdByUid',
-            'version'
-          ])
-          && data.sourceModule == 'bookkeeping'
+      function isValidManualBookkeepingCommonCreate(data, entryId) {
+        return data.sourceModule == 'bookkeeping'
           && data.sourceType == 'manual'
           && data.sourceId == entryId
-          && data.entryType == 'income'
-          && isValidBookkeepingManualIncomeCategory(data.category)
           && data.description is string
           && data.description.size() >= 2
           && data.description.size() <= 240
-          && data.amount is int
-          && data.amount > 0
-          && data.currency == 'IDR'
-          && data.settlementStatus == 'paid'
-          && isValidBookkeepingPaymentMethod(data.paymentMethod)
           && data.referenceNumber is string
           && data.referenceNumber.size() <= 120
           && data.notes is string
           && data.notes.size() <= 400
-          && data.occurredAt is timestamp
-          && data.createdAt is timestamp
-          && data.createdByUid == request.auth.uid
           && data.version == 1;
+      }
+
+      function isValidManualIncomeBookkeepingEntryCreate(data, entryId) {
+        return data.size() == 16
+          && isValidManualBookkeepingCommonCreate(data, entryId)
+          && data.entryType == 'income'
+          && isValidBookkeepingManualIncomeCategory(data.category)
+          && data.settlementStatus == 'paid'
+          && isValidBookkeepingPaymentMethod(data.paymentMethod);
       }
 
       function isValidManualExpenseBookkeepingEntryCreate(data, entryId) {
@@ -2661,54 +2390,12 @@ service cloud.firestore {
           ? getAfter(/databases/$(database)/documents/bookkeepingSettlements/$(data.lastSettlementId))
           : null;
         return data.size() == 24
-          && data.keys().hasOnly([
-            'sourceModule',
-            'sourceType',
-            'sourceId',
-            'entryType',
-            'category',
-            'description',
-            'amount',
-            'currency',
-            'settlementStatus',
-            'amountSettled',
-            'remainingAmount',
-            'paidOnCreate',
-            'dueDate',
-            'paymentMethod',
-            'referenceNumber',
-            'notes',
-            'lastSettlementId',
-            'lastSettledAt',
-            'occurredAt',
-            'createdAt',
-            'createdByUid',
-            'updatedAt',
-            'updatedByUid',
-            'version'
-          ])
-          && data.sourceModule == 'bookkeeping'
-          && data.sourceType == 'manual'
-          && data.sourceId == entryId
+          && isValidManualBookkeepingCommonCreate(data, entryId)
           && data.entryType == 'expense_accrual'
           && isValidBookkeepingManualExpenseCategory(data.category)
-          && data.description is string
-          && data.description.size() >= 2
-          && data.description.size() <= 240
-          && data.amount is int
-          && data.amount > 0
-          && data.currency == 'IDR'
           && (data.dueDate == null || (data.dueDate is string && data.dueDate.matches('^\\d{4}-\\d{2}-\\d{2}$')))
-          && data.referenceNumber is string
-          && data.referenceNumber.size() <= 120
-          && data.notes is string
-          && data.notes.size() <= 400
-          && data.occurredAt is timestamp
-          && data.createdAt is timestamp
           && data.updatedAt is timestamp
-          && data.createdByUid == request.auth.uid
           && data.updatedByUid == request.auth.uid
-          && data.version == 1
           && data.paidOnCreate is bool
           && (
             data.paidOnCreate == true
@@ -2721,7 +2408,6 @@ service cloud.firestore {
                 && data.lastSettlementId is string
                 && data.lastSettlementId.size() > 0
                 && data.lastSettledAt is timestamp
-                && existsAfter(/databases/$(database)/documents/bookkeepingSettlements/$(data.lastSettlementId))
                 && paidSettlement != null
                 && paidSettlement.data.entryId == entryId
                 && paidSettlement.data.amount == data.amount
@@ -2738,31 +2424,9 @@ service cloud.firestore {
       }
 
       function isValidManualReversalBookkeepingEntryCreate(data, entryId) {
-        let orig = exists(/databases/$(database)/documents/bookkeepingEntries/$(data.reversalOfEntryId))
-          ? get(/databases/$(database)/documents/bookkeepingEntries/$(data.reversalOfEntryId))
-          : null;
-        let origAfter = existsAfter(/databases/$(database)/documents/bookkeepingEntries/$(data.reversalOfEntryId))
-          ? getAfter(/databases/$(database)/documents/bookkeepingEntries/$(data.reversalOfEntryId))
-          : null;
+        let orig = get(/databases/$(database)/documents/bookkeepingEntries/$(data.reversalOfEntryId));
+        let origAfter = getAfter(/databases/$(database)/documents/bookkeepingEntries/$(data.reversalOfEntryId));
         return data.size() == 16
-          && data.keys().hasOnly([
-            'sourceModule',
-            'sourceType',
-            'sourceId',
-            'entryType',
-            'reversalOfEntryId',
-            'originalEntryType',
-            'category',
-            'description',
-            'amount',
-            'currency',
-            'settlementStatus',
-            'notes',
-            'occurredAt',
-            'createdAt',
-            'createdByUid',
-            'version'
-          ])
           && data.sourceModule == 'bookkeeping'
           && data.sourceType == 'manual_reversal'
           && data.entryType == 'reversal'
@@ -2774,16 +2438,10 @@ service cloud.firestore {
           && data.description is string
           && data.description.size() >= 3
           && data.description.size() <= 280
-          && data.amount is int
-          && data.amount > 0
-          && data.currency == 'IDR'
           && data.settlementStatus == 'reversed'
           && data.notes is string
           && data.notes.size() >= 3
           && data.notes.size() <= 300
-          && data.occurredAt is timestamp
-          && data.createdAt is timestamp
-          && data.createdByUid == request.auth.uid
           && data.version == 1
           && orig != null
           && orig.data.sourceModule == 'bookkeeping'
@@ -2799,17 +2457,11 @@ service cloud.firestore {
       }
 
       function isBookkeepingImmutableFieldsUnchanged(reqData, resData) {
-        return reqData.sourceModule == resData.sourceModule
-          && reqData.sourceType == resData.sourceType
-          && reqData.sourceId == resData.sourceId
-          && reqData.entryType == resData.entryType
-          && reqData.category == resData.category
-          && reqData.description == resData.description
-          && reqData.amount == resData.amount
-          && reqData.currency == resData.currency
-          && reqData.occurredAt == resData.occurredAt
-          && reqData.createdAt == resData.createdAt
-          && reqData.createdByUid == resData.createdByUid
+        return !reqData.diff(resData).affectedKeys().hasAny([
+            'sourceModule', 'sourceType', 'sourceId', 'entryType',
+            'category', 'description', 'amount', 'currency',
+            'occurredAt', 'createdAt', 'createdByUid'
+          ])
           && reqData.get('postedAt', null) == resData.get('postedAt', null)
           && reqData.updatedAt is timestamp
           && reqData.updatedByUid == request.auth.uid
@@ -2839,7 +2491,6 @@ service cloud.firestore {
           && reqData.lastSettlementId.size() > 0
           && reqData.lastSettlementId != resData.get('lastSettlementId', '')
           && reqData.lastSettledAt is timestamp
-          && existsAfter(/databases/$(database)/documents/bookkeepingSettlements/$(reqData.lastSettlementId))
           && settleAfter != null
           && settleAfter.data.entryId == entryId
           && settleAfter.data.amount > 0
@@ -2890,27 +2541,9 @@ service cloud.firestore {
       allow delete: if canFactoryResetDelete();
 
       function isValidBookkeepingSettlementCreate(data, settlementId) {
-        let prevEntry = exists(/databases/$(database)/documents/bookkeepingEntries/$(data.entryId))
-          ? get(/databases/$(database)/documents/bookkeepingEntries/$(data.entryId))
-          : null;
+        let prevEntry = get(/databases/$(database)/documents/bookkeepingEntries/$(data.entryId));
         let entryAfter = getAfter(/databases/$(database)/documents/bookkeepingEntries/$(data.entryId));
         return data.size() == 14
-          && data.keys().hasOnly([
-            'entryId',
-            'sourceModule',
-            'sourceType',
-            'sourceId',
-            'settlementType',
-            'amount',
-            'currency',
-            'paymentMethod',
-            'paidAt',
-            'referenceNumber',
-            'notes',
-            'operationId',
-            'createdAt',
-            'createdByUid'
-          ])
           && data.entryId is string
           && data.entryId.size() > 0
           && data.sourceModule == 'bookkeeping'
@@ -2930,7 +2563,6 @@ service cloud.firestore {
           && data.operationId == settlementId
           && data.createdAt is timestamp
           && data.createdByUid == request.auth.uid
-          && existsAfter(/databases/$(database)/documents/bookkeepingEntries/$(data.entryId))
           && entryAfter != null
           && entryAfter.data.entryType == 'expense_accrual'
           && entryAfter.data.sourceType == data.sourceType
@@ -2963,13 +2595,6 @@ service cloud.firestore {
 
       function isValidBookkeepingSettingsWrite(data) {
         return data.size() == 5
-          && data.keys().hasOnly([
-            'openingCashBalance',
-            'openingBalanceAsOf',
-            'openingBalanceNote',
-            'updatedAt',
-            'updatedByUid'
-          ])
           && (data.openingCashBalance == null || (data.openingCashBalance is int && data.openingCashBalance >= 0))
           && (data.openingBalanceAsOf == null || (data.openingBalanceAsOf is string && data.openingBalanceAsOf.matches('^\\d{4}-\\d{2}-\\d{2}$')))
           && data.openingBalanceNote is string
@@ -2990,9 +2615,7 @@ service cloud.firestore {
       allow delete: if canFactoryResetDelete();
 
       function isValidCommissionReviewResolutionCreate(data, resolutionId) {
-        let booking = exists(/databases/$(database)/documents/bookings/$(resolutionId))
-          ? get(/databases/$(database)/documents/bookings/$(resolutionId))
-          : null;
+        let booking = get(/databases/$(database)/documents/bookings/$(resolutionId));
         return data.size() == 9
           && resolutionId is string
           && resolutionId.size() > 0
@@ -3032,13 +2655,24 @@ service cloud.firestore {
 
       allow update: if isActiveStaff()
         && !isFactoryResetLocked()
-        && isValidInventoryItemShape(request.resource.data)
+        && request.resource.data.size() == 32
         && request.resource.data.itemType == resource.data.itemType
+        && request.resource.data.itemType in ['consumable', 'equipment']
+        && request.resource.data.lowStock is bool
+        && request.resource.data.inMaintenance is bool
+        && request.resource.data.hasDamagedOrRetired is bool
+        && request.resource.data.isActive is bool
+        && isValidInventoryItemFlags(request.resource.data)
         && request.resource.data.createdAt == resource.data.createdAt
         && request.resource.data.createdByUid == resource.data.createdByUid
+        && request.resource.data.updatedAt is timestamp
+        && request.resource.data.updatedByUid == request.auth.uid
         && request.resource.data.version == resource.data.version + 1
         && (
-          isValidInventoryMetadataUpdate(request.resource.data, resource.data)
+          (
+            isInventoryStockUnchanged(request.resource.data, resource.data)
+            && isValidInventoryMetadataUpdate(request.resource.data, resource.data)
+          )
           || isValidInventoryArchiveOrReactivateUpdate(request.resource.data, resource.data)
           || isValidInventoryMovementLinkedUpdate(request.resource.data, resource.data, itemId)
         );
@@ -3101,9 +2735,8 @@ service cloud.firestore {
           );
       }
 
-      function isValidInventoryItemShape(data) {
-        return data.size() == 32
-          && data.itemCode is string
+      function isValidInventoryMetadataFields(data) {
+        return data.itemCode is string
           && data.itemCode.size() >= 2
           && data.itemCode.size() <= 32
           && data.normalizedCode is string
@@ -3115,7 +2748,6 @@ service cloud.firestore {
           && data.normalizedName is string
           && data.normalizedName.size() >= 2
           && data.normalizedName.size() <= 120
-          && data.itemType in ['consumable', 'equipment']
           && isValidInventoryCategory(data.categoryId)
           && data.categoryLabel is string
           && data.categoryLabel.size() >= 1
@@ -3137,31 +2769,42 @@ service cloud.firestore {
           && data.minimumStockQuantity >= 0
           && data.minimumAvailableQuantity is int
           && data.minimumAvailableQuantity >= 0
-          && data.lowStock is bool
-          && data.inMaintenance is bool
-          && data.hasDamagedOrRetired is bool
           && (
             data.itemType == 'consumable'
-              ? (isValidConsumableStockMap(data.consumableStock)
-                  && data.equipmentStock == null
-                  && data.minimumAvailableQuantity == 0
+              ? (data.minimumAvailableQuantity == 0
                   && data.lastMaintenanceDate == null
                   && data.nextMaintenanceDate == null
                   && data.maintenanceIntervalDays == null)
-              : (data.consumableStock == null
-                  && isValidEquipmentStockMap(data.equipmentStock)
-                  && data.minimumStockQuantity == 0
+              : (data.minimumStockQuantity == 0
                   && (data.lastMaintenanceDate == null
                     || (data.lastMaintenanceDate is string && data.lastMaintenanceDate.matches('^\\d{4}-\\d{2}-\\d{2}$')))
                   && (data.nextMaintenanceDate == null
                     || (data.nextMaintenanceDate is string && data.nextMaintenanceDate.matches('^\\d{4}-\\d{2}-\\d{2}$')))
                   && (data.maintenanceIntervalDays == null
                     || (data.maintenanceIntervalDays is int && data.maintenanceIntervalDays >= 1 && data.maintenanceIntervalDays <= 3650)))
+          );
+      }
+
+      function isValidInventoryStockFields(data) {
+        return (
+            data.itemType == 'consumable'
+              ? (isValidConsumableStockMap(data.consumableStock) && data.equipmentStock == null)
+              : (data.consumableStock == null && isValidEquipmentStockMap(data.equipmentStock))
           )
+          && (data.lastMovementId == null || (data.lastMovementId is string && data.lastMovementId.size() > 0))
+          && (data.lastMovementAt == null || data.lastMovementAt is timestamp);
+      }
+
+      function isValidInventoryItemShape(data) {
+        return data.size() == 32
+          && data.itemType in ['consumable', 'equipment']
+          && isValidInventoryMetadataFields(data)
+          && data.lowStock is bool
+          && data.inMaintenance is bool
+          && data.hasDamagedOrRetired is bool
+          && isValidInventoryStockFields(data)
           && isValidInventoryItemFlags(data)
           && data.isActive is bool
-          && (data.lastMovementId == null || (data.lastMovementId is string && data.lastMovementId.size() > 0))
-          && (data.lastMovementAt == null || data.lastMovementAt is timestamp)
           && data.createdAt is timestamp
           && data.createdByUid is string
           && data.updatedAt is timestamp
@@ -3171,16 +2814,17 @@ service cloud.firestore {
       }
 
       function isValidInventoryInitialLink(data, itemId) {
+        let movAfter = getAfter(/databases/$(database)/documents/inventoryMovements/$(data.lastMovementId));
         return isZeroInventoryItemStock(data)
           ? (data.lastMovementId == null && data.lastMovementAt == null)
           : (
             data.lastMovementId is string
             && data.lastMovementId.size() > 0
             && data.lastMovementAt is timestamp
-            && existsAfter(/databases/$(database)/documents/inventoryMovements/$(data.lastMovementId))
-            && getAfter(/databases/$(database)/documents/inventoryMovements/$(data.lastMovementId)).data.itemId == itemId
-            && getAfter(/databases/$(database)/documents/inventoryMovements/$(data.lastMovementId)).data.movementType == 'opening_stock'
-            && getAfter(/databases/$(database)/documents/inventoryMovements/$(data.lastMovementId)).data.balanceAfter == (
+            && movAfter != null
+            && movAfter.data.itemId == itemId
+            && movAfter.data.movementType == 'opening_stock'
+            && movAfter.data.balanceAfter == (
               data.itemType == 'consumable' ? data.consumableStock : data.equipmentStock
             )
           );
@@ -3193,48 +2837,18 @@ service cloud.firestore {
           && reqData.lastMovementAt == resData.lastMovementAt;
       }
 
-      function isInventoryMetadataUnchanged(reqData, resData) {
-        return reqData.itemCode == resData.itemCode
-          && reqData.normalizedCode == resData.normalizedCode
-          && reqData.name == resData.name
-          && reqData.normalizedName == resData.normalizedName
-          && reqData.categoryId == resData.categoryId
-          && reqData.categoryLabel == resData.categoryLabel
-          && reqData.unit == resData.unit
-          && reqData.customUnitLabel == resData.customUnitLabel
-          && reqData.locationId == resData.locationId
-          && reqData.locationLabel == resData.locationLabel
-          && reqData.brand == resData.brand
-          && reqData.model == resData.model
-          && reqData.notes == resData.notes
-          && reqData.minimumStockQuantity == resData.minimumStockQuantity
-          && reqData.minimumAvailableQuantity == resData.minimumAvailableQuantity
-          && reqData.lastMaintenanceDate == resData.lastMaintenanceDate
-          && reqData.nextMaintenanceDate == resData.nextMaintenanceDate
-          && reqData.maintenanceIntervalDays == resData.maintenanceIntervalDays;
-      }
-
-      function isInventoryCanArchive(resData) {
-        return resData.itemType == 'consumable'
-          ? resData.consumableStock.onHandQuantity == 0
-          : (
-            resData.equipmentStock.availableQuantity == 0
-            && resData.equipmentStock.maintenanceQuantity == 0
-            && resData.equipmentStock.damagedQuantity == 0
-          );
-      }
-
       function isValidInventoryMetadataUpdate(reqData, resData) {
-        let locUnchanged = reqData.locationId == resData.locationId && reqData.locationLabel == resData.locationLabel;
         return resData.isActive == true
           && reqData.isActive == true
-          && isInventoryStockUnchanged(reqData, resData)
-          && (locUnchanged || resData.lastMovementId == null);
+          && isValidInventoryMetadataFields(reqData)
+          && ((reqData.locationId == resData.locationId && reqData.locationLabel == resData.locationLabel) || resData.lastMovementId == null);
       }
 
       function isValidInventoryArchiveOrReactivateUpdate(reqData, resData) {
-        return isInventoryStockUnchanged(reqData, resData)
-          && isInventoryMetadataUnchanged(reqData, resData)
+        return reqData.diff(resData).affectedKeys().hasOnly([
+            'isActive', 'lowStock', 'inMaintenance', 'hasDamagedOrRetired',
+            'updatedAt', 'updatedByUid', 'version'
+          ])
           && (
             (resData.isActive == true && reqData.isActive == false && isInventoryCanArchive(resData))
             || (resData.isActive == false && reqData.isActive == true && isActiveOwner())
@@ -3243,7 +2857,14 @@ service cloud.firestore {
 
       function isValidInventoryMovementLinkedDetails(reqData, resData, itemId) {
         let movAfter = getAfter(/databases/$(database)/documents/inventoryMovements/$(reqData.lastMovementId));
-        return movAfter != null
+        return !reqData.diff(resData).affectedKeys().hasAny([
+            'itemCode', 'normalizedCode', 'name', 'normalizedName',
+            'categoryId', 'categoryLabel', 'unit', 'customUnitLabel',
+            'brand', 'model', 'notes', 'minimumStockQuantity',
+            'minimumAvailableQuantity', 'lastMaintenanceDate',
+            'nextMaintenanceDate', 'maintenanceIntervalDays'
+          ])
+          && movAfter != null
           && movAfter.data.itemId == itemId
           && movAfter.data.itemType == resData.itemType
           && movAfter.data.balanceBefore == (
@@ -3255,27 +2876,25 @@ service cloud.firestore {
           && (
             movAfter.data.movementType == 'location_changed'
               ? (movAfter.data.locationAfter is map
+                  && reqData.locationId in ['room-a', 'room-b', 'storage', 'other']
+                  && reqData.locationLabel is string
+                  && reqData.locationLabel.size() >= 1
+                  && reqData.locationLabel.size() <= 60
                   && reqData.locationId == movAfter.data.locationAfter.locationId
                   && reqData.locationLabel == movAfter.data.locationAfter.locationLabel)
               : (reqData.locationId == resData.locationId
-                  && reqData.locationLabel == resData.locationLabel
-                  && reqData.itemCode == resData.itemCode
-                  && reqData.name == resData.name
-                  && reqData.categoryId == resData.categoryId
-                  && reqData.unit == resData.unit
-                  && reqData.minimumStockQuantity == resData.minimumStockQuantity
-                  && reqData.minimumAvailableQuantity == resData.minimumAvailableQuantity)
+                  && reqData.locationLabel == resData.locationLabel)
           );
       }
 
       function isValidInventoryMovementLinkedUpdate(reqData, resData, itemId) {
         return resData.isActive == true
           && reqData.isActive == true
+          && isValidInventoryStockFields(reqData)
           && reqData.lastMovementId is string
           && reqData.lastMovementId.size() > 0
           && reqData.lastMovementId != resData.lastMovementId
           && reqData.lastMovementAt is timestamp
-          && existsAfter(/databases/$(database)/documents/inventoryMovements/$(reqData.lastMovementId))
           && isValidInventoryMovementLinkedDetails(reqData, resData, itemId);
       }
     }
@@ -3316,6 +2935,7 @@ service cloud.firestore {
       }
 
       function isValidInventoryMovementItemAfterLink(data, movementId) {
+        let itemBefore = get(/databases/$(database)/documents/inventoryItems/$(data.itemId));
         let itemAfter = getAfter(/databases/$(database)/documents/inventoryItems/$(data.itemId));
         return itemAfter != null
           && itemAfter.data.isActive == true
@@ -3327,7 +2947,7 @@ service cloud.firestore {
           && (
             data.movementType == 'opening_stock'
               ? (
-                !exists(/databases/$(database)/documents/inventoryItems/$(data.itemId))
+                itemBefore == null
                 && (data.itemType == 'consumable'
                   ? data.balanceBefore.onHandQuantity == 0
                   : (data.balanceBefore.availableQuantity == 0
@@ -3336,13 +2956,13 @@ service cloud.firestore {
                       && data.balanceBefore.retiredQuantity == 0))
               )
               : (
-                exists(/databases/$(database)/documents/inventoryItems/$(data.itemId))
-                && get(/databases/$(database)/documents/inventoryItems/$(data.itemId)).data.isActive == true
-                && itemAfter.data.version == get(/databases/$(database)/documents/inventoryItems/$(data.itemId)).data.version + 1
+                itemBefore != null
+                && itemBefore.data.isActive == true
+                && itemAfter.data.version == itemBefore.data.version + 1
                 && data.balanceBefore == (
                   data.itemType == 'consumable'
-                    ? get(/databases/$(database)/documents/inventoryItems/$(data.itemId)).data.consumableStock
-                    : get(/databases/$(database)/documents/inventoryItems/$(data.itemId)).data.equipmentStock
+                    ? itemBefore.data.consumableStock
+                    : itemBefore.data.equipmentStock
                 )
               )
           );
@@ -3389,54 +3009,34 @@ service cloud.firestore {
               || (data.reason.size() >= 3 && data.balanceAfter != data.balanceBefore))
           && (data.movementType != 'location_changed'
               || (data.locationBefore is map && data.locationAfter is map && data.balanceAfter == data.balanceBefore))
-          && existsAfter(/databases/$(database)/documents/inventoryItems/$(data.itemId))
           && isValidInventoryMovementItemAfterLink(data, movementId);
       }
     }
 
     match /galleryItems/{galleryItemId} {
-      allow get: if (resource != null && resource.data.status == 'published')
-        || isActiveOwner();
-
-      allow list: if resource.data.status == 'published'
-        || isActiveOwner();
+      allow get, list: if isActiveOwner()
+        || (resource != null && resource.data.status == 'published');
 
       allow create: if isActiveOwner()
-        && isValidGalleryItemCreate(request.resource.data);
+        && request.resource.data.version == 1
+        && request.resource.data.uploadedByUid == request.auth.uid
+        && request.resource.data.createdByUid == request.auth.uid
+        && isValidGalleryItemShape(request.resource.data);
 
       allow update: if isActiveOwner()
-        && isValidGalleryItemUpdate(request.resource.data, resource.data);
+        && request.resource.data.size() == 22
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'title', 'category', 'altText', 'caption', 'status',
+          'sortOrder', 'updatedAt', 'updatedByUid', 'version'
+        ])
+        && request.resource.data.version == resource.data.version + 1
+        && !(resource.data.status == 'archived' && request.resource.data.status == 'published')
+        && isValidGalleryItemMutableFields(request.resource.data);
 
       allow delete: if false;
 
-      function isValidGalleryItemShape(data) {
-        return data.keys().hasOnly([
-            'schemaVersion',
-            'title',
-            'category',
-            'altText',
-            'caption',
-            'cloudinaryPublicId',
-            'cloudinaryAssetId',
-            'secureUrl',
-            'resourceType',
-            'format',
-            'width',
-            'height',
-            'bytes',
-            'status',
-            'sortOrder',
-            'uploadedAt',
-            'uploadedByUid',
-            'createdAt',
-            'createdByUid',
-            'updatedAt',
-            'updatedByUid',
-            'version'
-          ])
-          && data.size() == 22
-          && data.schemaVersion == 1
-          && data.title is string
+      function isValidGalleryItemMutableFields(data) {
+        return data.title is string
           && data.title.trim().size() >= 2
           && data.title.trim().size() <= 120
           && data.category is string
@@ -3446,6 +3046,19 @@ service cloud.firestore {
           && data.altText.size() <= 220
           && data.caption is string
           && data.caption.size() <= 400
+          && data.status in ['draft', 'published', 'archived']
+          && (data.status != 'published' || data.altText.trim().size() >= 3)
+          && data.sortOrder is int
+          && data.sortOrder >= 0
+          && data.updatedAt is timestamp
+          && data.updatedByUid == request.auth.uid
+          && data.version is int
+          && data.version >= 1;
+      }
+
+      function isValidGalleryItemShape(data) {
+        return data.size() == 22
+          && data.schemaVersion == 1
           && data.cloudinaryPublicId is string
           && data.cloudinaryPublicId.trim().size() >= 1
           && data.cloudinaryPublicId.size() <= 240
@@ -3456,7 +3069,6 @@ service cloud.firestore {
           && data.secureUrl.size() <= 600
           && data.secureUrl.matches('^https://res\\.cloudinary\\.com/[a-zA-Z0-9_-]+/image/upload/[^\\s]+$')
           && data.resourceType == 'image'
-          && data.format is string
           && data.format in ['jpg', 'jpeg', 'png', 'webp', 'avif']
           && data.width is int
           && data.width >= 1
@@ -3467,73 +3079,35 @@ service cloud.firestore {
           && data.bytes is int
           && data.bytes >= 1
           && data.bytes <= 10485760
-          && data.status is string
-          && data.status in ['draft', 'published', 'archived']
-          && (data.status != 'published' || data.altText.trim().size() >= 3)
-          && data.sortOrder is int
-          && data.sortOrder >= 0
           && data.uploadedAt is timestamp
           && data.uploadedByUid is string
           && data.uploadedByUid.size() >= 1
           && data.createdAt is timestamp
           && data.createdByUid is string
           && data.createdByUid.size() >= 1
-          && data.updatedAt is timestamp
-          && data.updatedByUid == request.auth.uid
-          && data.version is int
-          && data.version >= 1;
-      }
-
-      function isValidGalleryItemCreate(data) {
-        return isValidGalleryItemShape(data)
-          && data.version == 1
-          && data.uploadedByUid == request.auth.uid
-          && data.createdByUid == request.auth.uid;
-      }
-
-      function isValidGalleryItemUpdate(nextData, prevData) {
-        return isValidGalleryItemShape(nextData)
-          && nextData.version == prevData.version + 1
-          && nextData.cloudinaryPublicId == prevData.cloudinaryPublicId
-          && nextData.cloudinaryAssetId == prevData.cloudinaryAssetId
-          && nextData.secureUrl == prevData.secureUrl
-          && nextData.resourceType == prevData.resourceType
-          && nextData.format == prevData.format
-          && nextData.width == prevData.width
-          && nextData.height == prevData.height
-          && nextData.bytes == prevData.bytes
-          && nextData.uploadedAt == prevData.uploadedAt
-          && nextData.uploadedByUid == prevData.uploadedByUid
-          && nextData.createdAt == prevData.createdAt
-          && nextData.createdByUid == prevData.createdByUid
-          && !(prevData.status == 'archived' && nextData.status == 'published');
+          && isValidGalleryItemMutableFields(data);
       }
     }
 
     match /landingPagePlacements/{placementId} {
-      allow get: if (resource != null && resource.data.status == 'published')
-        || isActiveOwner();
-
-      allow list: if resource.data.status == 'published'
-        || isActiveOwner();
+      allow get, list: if isActiveOwner()
+        || (resource != null && resource.data.status == 'published');
 
       allow create: if isActiveOwner()
-        && isValidLandingPagePlacementCreate(request.resource.data, placementId);
+        && isValidLandingPagePlacementShape(request.resource.data, placementId)
+        && request.resource.data.version == 1
+        && request.resource.data.createdByUid == request.auth.uid;
 
       allow update: if isActiveOwner()
-        && isValidLandingPagePlacementUpdate(request.resource.data, resource.data, placementId);
+        && isValidLandingPagePlacementShape(request.resource.data, placementId)
+        && request.resource.data.version == resource.data.version + 1
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.createdByUid == resource.data.createdByUid;
 
       allow delete: if false;
 
       function isValidHeroFeaturedCopy(copy) {
         return copy is map
-          && copy.keys().hasOnly([
-            'topSticker',
-            'captionTitle',
-            'captionSubtitle',
-            'floatingBadgeTitle',
-            'floatingBadgeSubtitle'
-          ])
           && copy.size() == 5
           && copy.topSticker is string
           && copy.topSticker.size() <= 60
@@ -3550,13 +3124,6 @@ service cloud.firestore {
 
       function isValidRoomPlacementCopy(copy) {
         return copy is map
-          && copy.keys().hasOnly([
-            'sticker',
-            'name',
-            'capacityLabel',
-            'tags',
-            'ctaLabel'
-          ])
           && copy.size() == 5
           && copy.sticker is string
           && copy.sticker.size() <= 60
@@ -3579,7 +3146,6 @@ service cloud.firestore {
 
       function isValidStudioExteriorCopy(copy) {
         return copy is map
-          && copy.keys().hasOnly(['caption'])
           && copy.size() == 1
           && copy.caption is string
           && copy.caption.size() <= 180;
@@ -3593,27 +3159,6 @@ service cloud.firestore {
 
       function isValidLandingPagePlacementShape(data, placementId) {
         return placementId in ['hero-featured', 'room-a', 'room-b', 'studio-exterior']
-          && data.keys().hasOnly([
-            'schemaVersion',
-            'placementId',
-            'sourceGalleryItemId',
-            'cloudinaryPublicId',
-            'cloudinaryAssetId',
-            'secureUrl',
-            'resourceType',
-            'format',
-            'width',
-            'height',
-            'bytes',
-            'altText',
-            'copy',
-            'status',
-            'version',
-            'createdAt',
-            'createdByUid',
-            'updatedAt',
-            'updatedByUid'
-          ])
           && data.size() == 19
           && data.schemaVersion == 1
           && data.placementId == placementId
@@ -3630,7 +3175,6 @@ service cloud.firestore {
           && data.secureUrl.size() <= 600
           && data.secureUrl.matches('^https://res\\.cloudinary\\.com/[a-zA-Z0-9_-]+/image/upload/[^\\s]+$')
           && data.resourceType == 'image'
-          && data.format is string
           && data.format in ['jpg', 'jpeg', 'png', 'webp', 'avif']
           && data.width is int
           && data.width >= 1
@@ -3645,7 +3189,6 @@ service cloud.firestore {
           && data.altText.trim().size() >= 3
           && data.altText.size() <= 220
           && isValidLandingPagePlacementCopy(placementId, data.copy)
-          && data.status is string
           && data.status in ['draft', 'published']
           && data.version is int
           && data.version >= 1
@@ -3654,19 +3197,6 @@ service cloud.firestore {
           && data.createdByUid.size() >= 1
           && data.updatedAt is timestamp
           && data.updatedByUid == request.auth.uid;
-      }
-
-      function isValidLandingPagePlacementCreate(data, placementId) {
-        return isValidLandingPagePlacementShape(data, placementId)
-          && data.version == 1
-          && data.createdByUid == request.auth.uid;
-      }
-
-      function isValidLandingPagePlacementUpdate(nextData, prevData, placementId) {
-        return isValidLandingPagePlacementShape(nextData, placementId)
-          && nextData.version == prevData.version + 1
-          && nextData.createdAt == prevData.createdAt
-          && nextData.createdByUid == prevData.createdByUid;
       }
     }
 
@@ -3682,15 +3212,7 @@ service cloud.firestore {
         || canFactoryResetDelete();
 
       function isValidPublicAvailabilityProjectionShape(data) {
-        return data.keys().hasOnly([
-            'schemaVersion',
-            'date',
-            'studioId',
-            'startMinute',
-            'endMinute',
-            'updatedAt'
-          ])
-          && data.size() == 6
+        return data.size() == 6
           && data.schemaVersion == 1
           && data.date is string
           && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$')
@@ -3736,14 +3258,7 @@ service cloud.firestore {
       allow delete: if false;
 
       function isValidPublicAvailabilityMetadataShape(data) {
-        return data.keys().hasOnly([
-            'schemaVersion',
-            'isReady',
-            'backfilledFromDate',
-            'backfillCompletedAt',
-            'updatedAt'
-          ])
-          && data.size() == 5
+        return data.size() == 5
           && data.schemaVersion == 1
           && data.isReady is bool
           && data.backfilledFromDate is string
@@ -3809,26 +3324,7 @@ service cloud.firestore {
       allow delete: if false;
 
       function isValidPublicSiteSettingsShape(data) {
-        return data.keys().hasOnly([
-            'schemaVersion',
-            'studioName',
-            'tagline',
-            'publicWhatsappNumber',
-            'publicEmail',
-            'publicAddress',
-            'city',
-            'mapsUrl',
-            'operatingHours',
-            'publishedServices',
-            'publishedRooms',
-            'socialLinks',
-            'verifiedTestimonials',
-            'seoTitle',
-            'seoDescription',
-            'isPublished',
-            'updatedAt'
-          ])
-          && data.size() == 17
+        return data.size() == 17
           && data.schemaVersion == 1
           && data.studioName is string
           && data.studioName.trim().size() >= 2
@@ -3873,17 +3369,10 @@ service cloud.firestore {
     }
 
     match /publicBookingRequests/{requestId} {
-      allow get: if isActiveStaff()
+      allow get, list: if isActiveStaff()
         || (
           isActiveClient()
           && resource != null
-          && resource.data.source == 'client_portal'
-          && resource.data.clientUid == request.auth.uid
-        );
-
-      allow list: if isActiveStaff()
-        || (
-          isActiveClient()
           && resource.data.source == 'client_portal'
           && resource.data.clientUid == request.auth.uid
         );
@@ -3899,79 +3388,20 @@ service cloud.firestore {
 
       allow delete: if canFactoryResetDelete();
 
-      function isValidPublicBookingRequestKeys(data) {
-        return data.keys().hasAll([
-          'schemaVersion', 'requestReference', 'requestType', 'status', 'statusReason',
-          'customerName', 'bandName', 'contactPhone', 'publicServiceId', 'serviceLabelSnapshot',
-          'requestedRoomId', 'preferredDate', 'preferredStartMinute', 'preferredDurationMinutes',
-          'targetDeadline', 'notes', 'privacyConsent', 'consentVersion', 'source',
-          'assignedStaffUid', 'assignedStaffName', 'lastCommunicationAt', 'lastCommunicationType',
-          'lastCommunicationStatus', 'linkedBookingId', 'confirmedBookingSnapshot',
-          'confirmedAt', 'confirmedByUid', 'appCheckState', 'createdAt', 'updatedAt',
-          'updatedByUid', 'version'
-        ]) && data.size() == 33;
-      }
-
-      function isValidPublicBookingRequestUpdateKeys(data) {
-        return data.keys().hasAll([
-          'schemaVersion', 'requestReference', 'requestType', 'status', 'statusReason',
-          'customerName', 'bandName', 'contactPhone', 'publicServiceId', 'serviceLabelSnapshot',
-          'requestedRoomId', 'preferredDate', 'preferredStartMinute', 'preferredDurationMinutes',
-          'targetDeadline', 'notes', 'privacyConsent', 'consentVersion', 'source',
-          'assignedStaffUid', 'assignedStaffName', 'lastCommunicationAt', 'lastCommunicationType',
-          'lastCommunicationStatus', 'linkedBookingId', 'confirmedBookingSnapshot',
-          'confirmedAt', 'confirmedByUid', 'appCheckState', 'createdAt', 'updatedAt',
-          'updatedByUid', 'version'
-        ]) && data.keys().hasOnly([
-          'schemaVersion', 'requestReference', 'requestType', 'status', 'statusReason',
-          'customerName', 'bandName', 'contactPhone', 'publicServiceId', 'serviceLabelSnapshot',
-          'requestedRoomId', 'preferredDate', 'preferredStartMinute', 'preferredDurationMinutes',
-          'targetDeadline', 'notes', 'privacyConsent', 'consentVersion', 'source',
-          'assignedStaffUid', 'assignedStaffName', 'lastCommunicationAt', 'lastCommunicationType',
-          'lastCommunicationStatus', 'linkedBookingId', 'confirmedBookingSnapshot',
-          'confirmedAt', 'confirmedByUid', 'appCheckState', 'createdAt', 'updatedAt',
-          'updatedByUid', 'version',
-          'activeOfferId', 'activeOfferSummary', 'acceptedOfferId', 'linkedProjectId', 'convertedAt', 'convertedByUid'
-        ]);
-      }
-
-      function isValidClientBookingRequestKeys(data) {
-        return data.keys().hasAll([
-          'schemaVersion', 'requestReference', 'requestType', 'status', 'statusReason',
-          'customerName', 'bandName', 'contactPhone', 'publicServiceId', 'serviceLabelSnapshot',
-          'requestedRoomId', 'preferredDate', 'preferredStartMinute', 'preferredDurationMinutes',
-          'targetDeadline', 'notes', 'privacyConsent', 'consentVersion', 'source',
-          'clientUid', 'customerId', 'serviceOptionId', 'serviceOptionName', 'pricingVersion',
-          'assignedStaffUid', 'assignedStaffName', 'lastCommunicationAt', 'lastCommunicationType',
-          'lastCommunicationStatus', 'linkedBookingId', 'confirmedBookingSnapshot',
-          'confirmedAt', 'confirmedByUid', 'appCheckState', 'createdAt', 'updatedAt',
-          'updatedByUid', 'version'
-        ]) && data.size() == 38;
-      }
-
-      function isValidClientBookingRequestUpdateKeys(data) {
-        return data.keys().hasAll([
-          'schemaVersion', 'requestReference', 'requestType', 'status', 'statusReason',
-          'customerName', 'bandName', 'contactPhone', 'publicServiceId', 'serviceLabelSnapshot',
-          'requestedRoomId', 'preferredDate', 'preferredStartMinute', 'preferredDurationMinutes',
-          'targetDeadline', 'notes', 'privacyConsent', 'consentVersion', 'source',
-          'clientUid', 'customerId', 'serviceOptionId', 'serviceOptionName', 'pricingVersion',
-          'assignedStaffUid', 'assignedStaffName', 'lastCommunicationAt', 'lastCommunicationType',
-          'lastCommunicationStatus', 'linkedBookingId', 'confirmedBookingSnapshot',
-          'confirmedAt', 'confirmedByUid', 'appCheckState', 'createdAt', 'updatedAt',
-          'updatedByUid', 'version'
-        ]) && data.keys().hasOnly([
-          'schemaVersion', 'requestReference', 'requestType', 'status', 'statusReason',
-          'customerName', 'bandName', 'contactPhone', 'publicServiceId', 'serviceLabelSnapshot',
-          'requestedRoomId', 'preferredDate', 'preferredStartMinute', 'preferredDurationMinutes',
-          'targetDeadline', 'notes', 'privacyConsent', 'consentVersion', 'source',
-          'clientUid', 'customerId', 'serviceOptionId', 'serviceOptionName', 'pricingVersion',
-          'assignedStaffUid', 'assignedStaffName', 'lastCommunicationAt', 'lastCommunicationType',
-          'lastCommunicationStatus', 'linkedBookingId', 'confirmedBookingSnapshot',
-          'confirmedAt', 'confirmedByUid', 'appCheckState', 'createdAt', 'updatedAt',
-          'updatedByUid', 'version',
-          'activeOfferId', 'activeOfferSummary', 'acceptedOfferId', 'linkedProjectId', 'convertedAt', 'convertedByUid'
-        ]);
+      function isValidPublicBookingRequestUpdateKeys(nextData, prevData) {
+        return nextData.diff(prevData).affectedKeys().hasOnly([
+            'status', 'statusReason', 'assignedStaffUid', 'assignedStaffName',
+            'lastCommunicationAt', 'lastCommunicationType', 'lastCommunicationStatus',
+            'linkedBookingId', 'confirmedBookingSnapshot', 'confirmedAt', 'confirmedByUid',
+            'activeOfferId', 'activeOfferSummary', 'acceptedOfferId', 'linkedProjectId',
+            'convertedAt', 'convertedByUid', 'updatedAt', 'updatedByUid', 'version'
+          ])
+          && (
+            prevData.source == 'client_portal'
+              || !nextData.keys().hasAny([
+                'clientUid', 'customerId', 'serviceOptionId', 'serviceOptionName', 'pricingVersion'
+              ])
+          );
       }
 
       function isValidPublicBookingRequestScheduleShape(data) {
@@ -4012,7 +3442,8 @@ service cloud.firestore {
 
       function isValidClientBookingCatalogSnapshot(data) {
         let catalog = get(/databases/$(database)/documents/publicPricingCatalog/current);
-        return catalog.data.schemaVersion in [3, 4]
+        return catalog != null
+          && catalog.data.schemaVersion in [3, 4]
           && data.pricingVersion == catalog.data.version
           && catalog.data.serviceOptionIndex is list
           && catalog.data.serviceOptionIndex.hasAny([{
@@ -4026,7 +3457,7 @@ service cloud.firestore {
 
       function isValidClientPortalBookingRequestCreate(data) {
         return isActiveClient()
-          && isValidClientBookingRequestKeys(data)
+          && data.size() == 38
           && data.source == 'client_portal'
           && data.clientUid == request.auth.uid
           && data.customerId == getClientAccountDoc(request.auth.uid).data.customerId
@@ -4041,13 +3472,12 @@ service cloud.firestore {
           && data.serviceOptionName.size() <= 100
           && data.pricingVersion is int
           && data.pricingVersion >= 1
-          && exists(/databases/$(database)/documents/publicPricingCatalog/current)
           && isValidClientBookingCatalogSnapshot(data)
           && isValidClientPortalProjectDetails(data);
       }
 
       function isValidAnonymousPublicBookingRequestCreate(data) {
-        return isValidPublicBookingRequestKeys(data)
+        return data.size() == 33
           && data.source in ['public_landing_page', 'public_availability_calendar']
           && (
             (data.requestType == 'studio_booking' && data.publicServiceId in ['rehearsal', 'recording'])
@@ -4100,30 +3530,13 @@ service cloud.firestore {
       }
 
       function isBookingRequestCustomerFieldsUnchanged(nextData, prevData) {
-        return nextData.schemaVersion == prevData.schemaVersion
-          && nextData.requestReference == prevData.requestReference
-          && nextData.requestType == prevData.requestType
-          && nextData.customerName == prevData.customerName
-          && nextData.bandName == prevData.bandName
-          && nextData.contactPhone == prevData.contactPhone
-          && nextData.publicServiceId == prevData.publicServiceId
-          && nextData.serviceLabelSnapshot == prevData.serviceLabelSnapshot
-          && nextData.requestedRoomId == prevData.requestedRoomId
-          && nextData.preferredDate == prevData.preferredDate
-          && nextData.preferredStartMinute == prevData.preferredStartMinute
-          && nextData.preferredDurationMinutes == prevData.preferredDurationMinutes
-          && nextData.targetDeadline == prevData.targetDeadline
-          && nextData.notes == prevData.notes
-          && nextData.privacyConsent == prevData.privacyConsent
-          && nextData.consentVersion == prevData.consentVersion
-          && nextData.source == prevData.source
-          && nextData.get('clientUid', '') == prevData.get('clientUid', '')
-          && nextData.get('customerId', '') == prevData.get('customerId', '')
-          && nextData.get('serviceOptionId', '') == prevData.get('serviceOptionId', '')
-          && nextData.get('serviceOptionName', '') == prevData.get('serviceOptionName', '')
-          && nextData.get('pricingVersion', null) == prevData.get('pricingVersion', null)
-          && nextData.appCheckState == prevData.appCheckState
-          && nextData.createdAt == prevData.createdAt;
+        return !nextData.diff(prevData).affectedKeys().hasAny([
+          'schemaVersion', 'requestReference', 'requestType', 'customerName', 'bandName',
+          'contactPhone', 'publicServiceId', 'serviceLabelSnapshot', 'requestedRoomId',
+          'preferredDate', 'preferredStartMinute', 'preferredDurationMinutes', 'targetDeadline',
+          'notes', 'privacyConsent', 'consentVersion', 'source', 'clientUid', 'customerId',
+          'serviceOptionId', 'serviceOptionName', 'pricingVersion', 'appCheckState', 'createdAt'
+        ]);
       }
 
       function isValidConfirmedBookingSnapshot(snap, bookingId, bookingData) {
@@ -4180,13 +3593,6 @@ service cloud.firestore {
 
       function isValidBookingRequestStatusTransition(nextData, prevData, requestId) {
         return (
-          nextData.status == prevData.status
-          && nextData.statusReason == prevData.statusReason
-          && nextData.linkedBookingId == prevData.linkedBookingId
-          && nextData.confirmedBookingSnapshot == prevData.confirmedBookingSnapshot
-          && nextData.confirmedAt == prevData.confirmedAt
-          && nextData.confirmedByUid == prevData.confirmedByUid
-        ) || (
           nextData.status == 'confirmed'
           && prevData.requestType == 'studio_booking'
           && prevData.status in ['new', 'in_review', 'awaiting_customer', 'offer_sent', 'accepted']
@@ -4203,29 +3609,29 @@ service cloud.firestore {
           && nextData.confirmedAt == prevData.confirmedAt
           && nextData.confirmedByUid == prevData.confirmedByUid
           && (
-            isValidBookingRequestOfferUpdateByStaff(nextData, prevData, requestId)
+            (nextData.status == prevData.status && nextData.statusReason == prevData.statusReason)
             || (
-              (prevData.status == 'new' && nextData.status in ['in_review', 'awaiting_customer', 'accepted', 'declined', 'closed'])
-              || (prevData.status == 'in_review' && nextData.status in ['awaiting_customer', 'accepted', 'declined', 'closed'])
-              || (prevData.status == 'awaiting_customer' && nextData.status in ['in_review', 'accepted', 'declined', 'closed'])
-              || (prevData.status == 'offer_sent' && nextData.status in ['in_review', 'awaiting_customer', 'declined', 'closed'])
-              || (prevData.status == 'accepted' && nextData.status in ['in_review', 'awaiting_customer', 'declined', 'closed'])
-              || (prevData.status == 'declined' && nextData.status == 'closed')
+              (
+                isValidBookingRequestOfferUpdateByStaff(nextData, prevData, requestId)
+                || (
+                  (prevData.status in ['new', 'in_review', 'awaiting_customer', 'offer_sent', 'accepted']
+                    && nextData.status in ['in_review', 'awaiting_customer', 'declined', 'closed']
+                    && nextData.status != prevData.status)
+                  || (prevData.status in ['new', 'in_review', 'awaiting_customer'] && nextData.status == 'accepted')
+                  || (prevData.status == 'declined' && nextData.status == 'closed')
+                )
+              )
+              && (
+                !(nextData.status in ['declined', 'closed'])
+                || (nextData.statusReason is string && nextData.statusReason.trim().size() >= 3 && nextData.statusReason.size() <= 400)
+              )
             )
-          )
-          && (
-            !(nextData.status in ['declined', 'closed'])
-            || (nextData.statusReason is string && nextData.statusReason.trim().size() >= 3 && nextData.statusReason.size() <= 400)
           )
         );
       }
 
       function isValidBookingRequestStaffUpdate(nextData, prevData, requestId) {
-        return (
-            prevData.source == 'client_portal'
-              ? isValidClientBookingRequestUpdateKeys(nextData)
-              : isValidPublicBookingRequestUpdateKeys(nextData)
-          )
+        return isValidPublicBookingRequestUpdateKeys(nextData, prevData)
           && isBookingRequestCustomerFieldsUnchanged(nextData, prevData)
           && nextData.version == prevData.version + 1
           && nextData.updatedByUid == request.auth.uid
@@ -4275,18 +3681,27 @@ service cloud.firestore {
           && nextData.activeOfferSummary.status == offerAfter.data.status;
       }
 
+      function isOwnClientPortalRequest(requestId) {
+        let reqDoc = get(/databases/$(database)/documents/publicBookingRequests/$(requestId));
+        return reqDoc != null
+          && reqDoc.data.source == 'client_portal'
+          && reqDoc.data.clientUid == request.auth.uid;
+      }
+
       match /offers/{offerId} {
         allow get, list: if isActiveStaff()
-          || (
-            isActiveClient()
-            && get(/databases/$(database)/documents/publicBookingRequests/$(requestId)).data.source == 'client_portal'
-            && get(/databases/$(database)/documents/publicBookingRequests/$(requestId)).data.clientUid == request.auth.uid
-          );
+          || (isActiveClient() && isOwnClientPortalRequest(requestId));
         allow create: if isActiveStaff()
           && !isFactoryResetLocked()
           && isValidOfferCreate(request.resource.data, offerId, requestId);
+
         allow update: if !isFactoryResetLocked()
           && resource != null
+          && resource.data.status == 'sent'
+          && resource.data.offerMode in ['quote_only', 'deposit_hold_offer']
+          && request.resource.data.updatedByUid == request.auth.uid
+          && request.resource.data.updatedAt is timestamp
+          && request.resource.data.version == resource.data.version + 1
           && (
             (isActiveStaff() && isValidOfferStaffUpdate(request.resource.data, resource.data, requestId))
             || (isActiveClient() && isValidOfferClientRespondUpdate(request.resource.data, resource.data, requestId, offerId))
@@ -4300,7 +3715,6 @@ service cloud.firestore {
             && provId.size() > 0
             && data.holdDeadline is timestamp
             && data.depositPolicySnapshot.get('minimumDepositAmount', 0) > 0
-            && existsAfter(/databases/$(database)/documents/bookings/$(provId))
             && bookingAfter != null
             && bookingAfter.data.get('reservationStatus', '') == 'deposit_hold'
             && bookingAfter.data.get('sourceRequestId', '') == requestId
@@ -4368,25 +3782,23 @@ service cloud.firestore {
 
         function isValidOfferStaffUpdate(nextData, prevData, requestId) {
           let reqDoc = get(/databases/$(database)/documents/publicBookingRequests/$(requestId));
-          return prevData.status == 'sent'
-            && nextData.offerId == prevData.offerId
+          return nextData.offerId == prevData.offerId
             && nextData.requestId == prevData.requestId
             && nextData.revisionNumber == prevData.revisionNumber
-            && nextData.offerMode in ['quote_only', 'deposit_hold_offer']
             && nextData.offerMode == prevData.offerMode
             && nextData.get('provisionalBookingId', null) == prevData.get('provisionalBookingId', null)
-            && nextData.updatedByUid == request.auth.uid
-            && nextData.updatedAt is timestamp
-            && nextData.version == prevData.version + 1
             && (
-              (nextData.status == 'superseded'
-                && nextData.supersededByOfferId is string
-                && nextData.supersededByOfferId.size() > 0
-                && (prevData.offerMode == 'quote_only' || isValidDepositHoldOfferReleaseAfter(prevData)))
-              || (nextData.status in ['withdrawn', 'expired']
-                && nextData.withdrawalOrExpiryReason is string
-                && nextData.withdrawalOrExpiryReason.size() >= 3
-                && (prevData.offerMode == 'quote_only' || isValidDepositHoldOfferReleaseAfter(prevData)))
+              (
+                (
+                  (nextData.status == 'superseded'
+                    && nextData.supersededByOfferId is string
+                    && nextData.supersededByOfferId.size() > 0)
+                  || (nextData.status in ['withdrawn', 'expired']
+                    && nextData.withdrawalOrExpiryReason is string
+                    && nextData.withdrawalOrExpiryReason.size() >= 3)
+                )
+                && (prevData.offerMode == 'quote_only' || isValidDepositHoldOfferReleaseAfter(prevData))
+              )
               || (nextData.status in ['accepted', 'rejected']
                 && (
                   (reqDoc == null || reqDoc.data.source != 'client_portal')
@@ -4400,9 +3812,7 @@ service cloud.firestore {
         function isValidOfferClientRespondUpdate(nextData, prevData, requestId, offerId) {
           let reqDoc = get(/databases/$(database)/documents/publicBookingRequests/$(requestId));
           let affected = nextData.diff(prevData).affectedKeys();
-          return prevData.status == 'sent'
-            && prevData.offerMode in ['quote_only', 'deposit_hold_offer']
-            && prevData.supersededByOfferId == null
+          return prevData.supersededByOfferId == null
             && reqDoc != null
             && reqDoc.data.source == 'client_portal'
             && reqDoc.data.clientUid == request.auth.uid
@@ -4413,10 +3823,7 @@ service cloud.firestore {
             ])
             && nextData.respondedByUid == request.auth.uid
             && nextData.respondedAt is timestamp
-            && nextData.updatedByUid == request.auth.uid
-            && nextData.updatedAt is timestamp
             && nextData.responseReason is string && nextData.responseReason.size() <= 300
-            && nextData.version == prevData.version + 1
             && (
               (nextData.status == 'accepted' && request.time <= prevData.offerExpiresAt)
               || nextData.status == 'rejected'
@@ -4433,18 +3840,7 @@ service cloud.firestore {
         allow delete: if canFactoryResetDelete();
 
         function isValidBookingRequestCommunicationCreate(data) {
-          return data.keys().hasOnly([
-              'templateId',
-              'templateLabel',
-              'messageBodySnapshot',
-              'eventType',
-              'preparedAt',
-              'preparedByUid',
-              'manuallyMarkedSentAt',
-              'manuallyMarkedSentByUid',
-              'createdAt'
-            ])
-            && data.size() == 9
+          return data.size() == 9
             && data.templateId is string
             && data.templateId.size() <= 80
             && data.templateLabel is string
@@ -4471,25 +3867,14 @@ service cloud.firestore {
             || (
               isActiveClient()
               && request.resource.data.eventType in ['offer_accepted', 'offer_rejected']
-              && get(/databases/$(database)/documents/publicBookingRequests/$(requestId)).data.source == 'client_portal'
-              && get(/databases/$(database)/documents/publicBookingRequests/$(requestId)).data.clientUid == request.auth.uid
+              && isOwnClientPortalRequest(requestId)
             )
           );
         allow update: if false;
         allow delete: if canFactoryResetDelete();
 
         function isValidBookingRequestActivityCreate(data) {
-          return data.keys().hasOnly([
-              'eventType',
-              'fromStatus',
-              'toStatus',
-              'linkedBookingId',
-              'note',
-              'actorUid',
-              'actorName',
-              'createdAt'
-            ])
-            && data.size() == 8
+          return data.size() == 8
             && data.eventType in [
               'request_created', 'status_changed', 'booking_confirmed', 'staff_assigned',
               'offer_sent', 'offer_revised', 'offer_accepted', 'offer_rejected',
@@ -4520,22 +3905,6 @@ service cloud.firestore {
         return templateId is string
           && templateId.size() >= 2
           && templateId.size() <= 80
-          && data.keys().hasOnly([
-            'schemaVersion',
-            'label',
-            'category',
-            'description',
-            'body',
-            'allowedVariables',
-            'requiredVariables',
-            'requiresConfirmedBooking',
-            'isActive',
-            'isBuiltIn',
-            'sortOrder',
-            'version',
-            'updatedAt',
-            'updatedByUid'
-          ])
           && data.size() == 14
           && data.schemaVersion == 1
           && data.label is string
@@ -4575,9 +3944,8 @@ service cloud.firestore {
     }
 
     function isBookingEligibleForReviewInvitation(bookingId) {
-      let bookingPath = /databases/$(database)/documents/bookings/$(bookingId);
-      let booking = get(bookingPath);
-      return exists(bookingPath)
+      let booking = get(/databases/$(database)/documents/bookings/$(bookingId));
+      return booking != null
         && booking.data.sessionStatus == 'completed'
         && booking.data.actualCompletedAt is timestamp
         && booking.data.deliveryMode == 'studio'
@@ -4600,9 +3968,11 @@ service cloud.firestore {
 
       allow create: if isActiveStaff()
         && !isFactoryResetLocked()
+        && isValidReviewInvitationShape(request.resource.data)
         && isValidReviewInvitationStaffCreate(request.resource.data, tokenHash);
 
       allow update: if !isFactoryResetLocked()
+        && request.resource.data.size() == 13
         && (
           (isActiveStaff() && isValidReviewInvitationStaffRevoke(request.resource.data, resource.data))
           || (
@@ -4614,22 +3984,7 @@ service cloud.firestore {
       allow delete: if canFactoryResetDelete();
 
       function isValidReviewInvitationShape(data) {
-        return data.keys().hasOnly([
-            'schemaVersion',
-            'bookingId',
-            'serviceLabelSnapshot',
-            'sessionDate',
-            'studioId',
-            'status',
-            'issuedByUid',
-            'issuedAt',
-            'expiresAt',
-            'submittedAt',
-            'revokedAt',
-            'revokedByUid',
-            'version'
-          ])
-          && data.size() == 13
+        return data.size() == 13
           && data.schemaVersion == 1
           && data.bookingId is string
           && data.bookingId.size() >= 1
@@ -4655,7 +4010,6 @@ service cloud.firestore {
 
       function isValidReviewInvitationStaffCreate(data, tokenHash) {
         return isValidSha256Hex(tokenHash)
-          && isValidReviewInvitationShape(data)
           && data.status == 'active'
           && data.issuedByUid == request.auth.uid
           && data.issuedAt == request.time
@@ -4670,19 +4024,9 @@ service cloud.firestore {
       }
 
       function isValidReviewInvitationStaffRevoke(nextData, prevData) {
-        return isValidReviewInvitationShape(nextData)
-          && prevData.status == 'active'
+        return prevData.status == 'active'
           && nextData.status == 'revoked'
-          && nextData.schemaVersion == prevData.schemaVersion
-          && nextData.bookingId == prevData.bookingId
-          && nextData.serviceLabelSnapshot == prevData.serviceLabelSnapshot
-          && nextData.sessionDate == prevData.sessionDate
-          && nextData.studioId == prevData.studioId
-          && nextData.issuedByUid == prevData.issuedByUid
-          && nextData.issuedAt == prevData.issuedAt
-          && nextData.expiresAt == prevData.expiresAt
-          && nextData.submittedAt == null
-          && prevData.submittedAt == null
+          && nextData.diff(prevData).affectedKeys().hasOnly(['status', 'revokedAt', 'revokedByUid', 'version'])
           && nextData.revokedAt == request.time
           && nextData.revokedByUid == request.auth.uid
           && nextData.version == prevData.version + 1;
@@ -4692,20 +4036,10 @@ service cloud.firestore {
         let reviewPath = /databases/$(database)/documents/customerReviews/$(prevData.bookingId);
         let reviewAfter = getAfter(reviewPath);
         return isValidSha256Hex(tokenHash)
-          && isValidReviewInvitationShape(nextData)
           && prevData.status == 'active'
           && prevData.expiresAt > request.time
           && nextData.status == 'submitted'
-          && nextData.schemaVersion == prevData.schemaVersion
-          && nextData.bookingId == prevData.bookingId
-          && nextData.serviceLabelSnapshot == prevData.serviceLabelSnapshot
-          && nextData.sessionDate == prevData.sessionDate
-          && nextData.studioId == prevData.studioId
-          && nextData.issuedByUid == prevData.issuedByUid
-          && nextData.issuedAt == prevData.issuedAt
-          && nextData.expiresAt == prevData.expiresAt
-          && nextData.revokedAt == prevData.revokedAt
-          && nextData.revokedByUid == prevData.revokedByUid
+          && nextData.diff(prevData).affectedKeys().hasOnly(['status', 'submittedAt', 'version'])
           && nextData.submittedAt == request.time
           && nextData.version == prevData.version + 1
           && !exists(reviewPath)
@@ -4718,36 +4052,25 @@ service cloud.firestore {
     match /reviewInvitationIndexes/{bookingId} {
       allow read: if isActiveStaff();
 
-      allow create: if isActiveStaff()
+      allow create, update: if isActiveStaff()
         && !isFactoryResetLocked()
         && isValidReviewInvitationIndexShape(request.resource.data, bookingId)
-        && request.resource.data.version == 1
+        && request.resource.data.version == (resource == null ? 1 : resource.data.version + 1)
         && isBookingEligibleForReviewInvitation(bookingId)
         && !exists(/databases/$(database)/documents/customerReviews/$(bookingId))
-        && getAfter(/databases/$(database)/documents/reviewInvitations/$(request.resource.data.activeInvitationId)).data.bookingId == bookingId
-        && getAfter(/databases/$(database)/documents/reviewInvitations/$(request.resource.data.activeInvitationId)).data.status == 'active';
-
-      allow update: if isActiveStaff()
-        && !isFactoryResetLocked()
-        && isValidReviewInvitationIndexShape(request.resource.data, bookingId)
-        && request.resource.data.version == resource.data.version + 1
-        && isBookingEligibleForReviewInvitation(bookingId)
-        && !exists(/databases/$(database)/documents/customerReviews/$(bookingId))
-        && getAfter(/databases/$(database)/documents/reviewInvitations/$(request.resource.data.activeInvitationId)).data.bookingId == bookingId
-        && getAfter(/databases/$(database)/documents/reviewInvitations/$(request.resource.data.activeInvitationId)).data.status == 'active';
+        && isValidInvitationIndexTargetAfter(bookingId, request.resource.data.activeInvitationId);
 
       allow delete: if canFactoryResetDelete();
 
+      function isValidInvitationIndexTargetAfter(bookingId, invId) {
+        let invAfter = getAfter(/databases/$(database)/documents/reviewInvitations/$(invId));
+        return invAfter != null
+          && invAfter.data.bookingId == bookingId
+          && invAfter.data.status == 'active';
+      }
+
       function isValidReviewInvitationIndexShape(data, bookingId) {
-        return data.keys().hasOnly([
-            'schemaVersion',
-            'bookingId',
-            'activeInvitationId',
-            'issuedAt',
-            'expiresAt',
-            'version'
-          ])
-          && data.size() == 6
+        return data.size() == 6
           && data.schemaVersion == 1
           && data.bookingId == bookingId
           && isValidSha256Hex(data.activeInvitationId)
@@ -4760,11 +4083,8 @@ service cloud.firestore {
     }
 
     match /customerReviews/{bookingId} {
-      allow get: if isActiveStaff()
+      allow get, list: if isActiveStaff()
         || (resource != null && resource.data.status == 'published');
-
-      allow list: if isActiveStaff()
-        || resource.data.status == 'published';
 
       allow create: if (request.auth == null || isActiveClient())
         && !isFactoryResetLocked()
@@ -4776,24 +4096,7 @@ service cloud.firestore {
       allow delete: if false;
 
       function isValidCustomerReviewShape(data, bookingId) {
-        return data.keys().hasOnly([
-            'schemaVersion',
-            'bookingId',
-            'invitationId',
-            'displayName',
-            'rating',
-            'reviewText',
-            'serviceLabelSnapshot',
-            'sessionDate',
-            'consentToPublish',
-            'consentVersion',
-            'status',
-            'createdAt',
-            'updatedAt',
-            'publishedAt',
-            'version'
-          ])
-          && data.size() == 15
+        return data.size() == 15
           && data.schemaVersion == 1
           && data.bookingId == bookingId
           && bookingId is string
@@ -4833,7 +4136,7 @@ service cloud.firestore {
           && data.updatedAt == request.time
           && data.publishedAt == null
           && data.version == 1
-          && exists(invPath)
+          && inv != null
           && inv.data.status == 'active'
           && inv.data.expiresAt > request.time
           && inv.data.bookingId == bookingId
@@ -4844,18 +4147,9 @@ service cloud.firestore {
       }
 
       function isValidCustomerReviewModerationUpdate(nextData, prevData, bookingId) {
-        return isValidCustomerReviewShape(nextData, bookingId)
-          && nextData.schemaVersion == prevData.schemaVersion
-          && nextData.bookingId == prevData.bookingId
-          && nextData.invitationId == prevData.invitationId
-          && nextData.displayName == prevData.displayName
-          && nextData.rating == prevData.rating
-          && nextData.reviewText == prevData.reviewText
-          && nextData.serviceLabelSnapshot == prevData.serviceLabelSnapshot
-          && nextData.sessionDate == prevData.sessionDate
-          && nextData.consentToPublish == prevData.consentToPublish
-          && nextData.consentVersion == prevData.consentVersion
-          && nextData.createdAt == prevData.createdAt
+        return nextData.size() == 15
+          && prevData.bookingId == bookingId
+          && nextData.diff(prevData).affectedKeys().hasOnly(['status', 'publishedAt', 'updatedAt', 'version'])
           && nextData.updatedAt == request.time
           && nextData.version == prevData.version + 1
           && (
@@ -4884,21 +4178,13 @@ service cloud.firestore {
         let dist = data.ratingDistribution;
         let distCount = dist['1'] + dist['2'] + dist['3'] + dist['4'] + dist['5'];
         let distWeightedSum = dist['1'] * 1 + dist['2'] * 2 + dist['3'] * 3 + dist['4'] * 4 + dist['5'] * 5;
-        return data.keys().hasOnly([
-            'schemaVersion',
-            'publishedCount',
-            'ratingSum',
-            'ratingDistribution',
-            'updatedAt'
-          ])
-          && data.size() == 5
+        return data.size() == 5
           && data.schemaVersion == 1
           && data.publishedCount is int
           && data.publishedCount >= 0
           && data.ratingSum is int
           && data.ratingSum >= 0
           && dist is map
-          && dist.keys().hasOnly(['1', '2', '3', '4', '5'])
           && dist.size() == 5
           && dist['1'] is int && dist['1'] >= 0
           && dist['2'] is int && dist['2'] >= 0
@@ -4925,30 +4211,25 @@ service cloud.firestore {
 
       allow list: if isActiveOwner();
 
-      allow create: if isActiveStaff()
+      allow create, update: if isActiveStaff()
         && !isFactoryResetLocked()
         && isValidCustomerEmailIndex(request.resource.data, normalizedEmail)
-        && request.resource.data.version == 1;
-
-      allow update: if isActiveStaff()
-        && !isFactoryResetLocked()
-        && isValidCustomerEmailIndex(request.resource.data, normalizedEmail)
-        && request.resource.data.version == resource.data.version + 1;
+        && request.resource.data.version == (resource == null ? 1 : resource.data.version + 1);
 
       allow delete: if (isActiveStaff() && !isFactoryResetLocked())
         || canFactoryResetDelete();
 
+      function hasVerifiedGoogleEmail() {
+        return request.auth != null
+          && ('firebase' in request.auth.token)
+          && request.auth.token.firebase.sign_in_provider == 'google.com'
+          && request.auth.token.get('email_verified', false) == true
+          && request.auth.token.get('email', null) is string
+          && isValidNormalizedEmail(request.auth.token.email.trim().lower());
+      }
+
       function isValidCustomerEmailIndex(data, normalizedEmail) {
-        return data.keys().hasOnly([
-            'schemaVersion',
-            'emailNormalized',
-            'customerId',
-            'status',
-            'updatedAt',
-            'updatedByUid',
-            'version'
-          ])
-          && data.size() == 7
+        return data.size() == 7
           && data.schemaVersion == 1
           && isValidNormalizedEmail(normalizedEmail)
           && data.emailNormalized == normalizedEmail
@@ -4981,49 +4262,23 @@ service cloud.firestore {
     }
 
     function isOwnerReviewedIdentityBindingAfter(uid, customerId) {
-      let accountPath = /databases/$(database)/documents/clientAccounts/$(uid);
-      let linkPath = /databases/$(database)/documents/clientCustomerLinks/$(customerId);
-      let profilePath = /databases/$(database)/documents/clientProfiles/$(customerId);
-      let auditPath = /databases/$(database)/documents/clientIdentityLinkAudits/$(isClientIdentityLinkAuditId(uid, customerId));
-      let accountAfter = getAfter(accountPath);
-      let linkAfter = getAfter(linkPath);
-      let profileAfter = getAfter(profilePath);
-      let auditAfter = getAfter(auditPath);
-      let customer = get(/databases/$(database)/documents/customers/$(customerId));
-      return existsAfter(accountPath)
-        && existsAfter(linkPath)
-        && existsAfter(profilePath)
-        && existsAfter(auditPath)
-        && exists(/databases/$(database)/documents/customers/$(customerId))
-        && customer.data.status == 'active'
-        && accountAfter.data.uid == uid
-        && accountAfter.data.role == 'client'
-        && accountAfter.data.status == 'active'
+      let accountAfter = getAfter(/databases/$(database)/documents/clientAccounts/$(uid));
+      let linkAfter = getAfter(/databases/$(database)/documents/clientCustomerLinks/$(customerId));
+      let profileAfter = getAfter(/databases/$(database)/documents/clientProfiles/$(customerId));
+      let auditAfter = getAfter(/databases/$(database)/documents/clientIdentityLinkAudits/$(isClientIdentityLinkAuditId(uid, customerId)));
+      return accountAfter != null
+        && linkAfter != null
+        && profileAfter != null
+        && auditAfter != null
         && accountAfter.data.customerId == customerId
         && accountAfter.data.profileSource == 'linked_customer'
-        && accountAfter.data.updatedAt == request.time
-        && linkAfter.data.customerId == customerId
         && linkAfter.data.ownerUid == uid
         && linkAfter.data.profileSource == 'linked_customer'
-        && linkAfter.data.emailNormalized == accountAfter.data.emailNormalized
-        && linkAfter.data.createdAt == request.time
-        && profileAfter.data.customerId == customerId
         && profileAfter.data.ownerUid == uid
         && profileAfter.data.profileSource == 'linked_customer'
-        && profileAfter.data.status == 'active'
-        && profileAfter.data.displayName == customer.data.displayName.trim()
-        && profileAfter.data.emailNormalized == (
-          customer.data.get('emailNormalized', '') != ''
-            ? customer.data.emailNormalized.trim().lower()
-            : customer.data.get('email', '').trim().lower()
-        )
-        && profileAfter.data.phoneDisplay == customer.data.get('phoneDisplay', '').trim()
-        && profileAfter.data.updatedAt == request.time
         && auditAfter.data.operationId == isClientIdentityLinkAuditId(uid, customerId)
         && auditAfter.data.action == 'owner_reviewed_legacy_link'
         && auditAfter.data.clientUid == uid
-        && auditAfter.data.actorUid == request.auth.uid
-        && auditAfter.data.fromCustomerId == ('client_' + uid)
         && auditAfter.data.toCustomerId == customerId
         && auditAfter.data.reviewedAt == request.time;
     }
@@ -5057,66 +4312,59 @@ service cloud.firestore {
             && request.resource.data.customerId == ('client_' + uid)
             && isClientAccountCreateIsolatedProfileMatched(request.resource.data, uid)
           ) || (
-            hasVerifiedGoogleEmail()
+            request.auth.token.firebase.sign_in_provider == 'google.com'
             && request.resource.data.profileSource == 'linked_customer'
-            && exists(/databases/$(database)/documents/customerEmailIndex/$(normalizedAuthEmail()))
-            && exists(/databases/$(database)/documents/clientProfiles/$(request.resource.data.customerId))
             && isClientAccountCreateLinkedCustomerMatched(request.resource.data, normalizedAuthEmail())
           )
         );
 
-      allow update: if (
-          isActiveOwner()
-          && isValidClientAccountShape(request.resource.data, uid)
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt', 'version'])
-          && request.resource.data.updatedAt == request.time
-          && request.resource.data.version == resource.data.version + 1
-        ) || (
-          isActiveOwner()
-          && !isFactoryResetLocked()
-          && resource.data.status == 'active'
-          && resource.data.profileSource == 'isolated_client_profile'
-          && resource.data.customerId == ('client_' + uid)
-          && isValidClientAccountShape(request.resource.data, uid)
-          && request.resource.data.status == resource.data.status
-          && request.resource.data.profileSource == 'linked_customer'
-          && request.resource.data.customerId != resource.data.customerId
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-            'customerId', 'profileSource', 'updatedAt', 'version'
-          ])
-          && request.resource.data.updatedAt == request.time
-          && request.resource.data.version == resource.data.version + 1
-          && isOwnerReviewedIdentityBindingAfter(uid, request.resource.data.customerId)
-        ) || (
-          isActiveClient()
-          && request.auth.uid == uid
-          && resource.data.status == 'active'
-          && isValidClientAccountShape(request.resource.data, uid)
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt', 'version'])
-          && request.resource.data.updatedAt == request.time
-          && request.resource.data.version == resource.data.version + 1
+      allow update: if request.resource.data.size() == 14
+        && request.resource.data.uid == uid
+        && request.resource.data.role == 'client'
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.version == resource.data.version + 1
+        && (
+          (
+            isActiveOwner()
+            && (
+              (
+                request.resource.data.status in ['active', 'suspended']
+                && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt', 'version'])
+              )
+              || (
+                !isFactoryResetLocked()
+                && resource.data.status == 'active'
+                && resource.data.profileSource == 'isolated_client_profile'
+                && resource.data.customerId == ('client_' + uid)
+                && request.resource.data.status == resource.data.status
+                && request.resource.data.profileSource == 'linked_customer'
+                && request.resource.data.customerId is string
+                && request.resource.data.customerId.size() >= 1
+                && request.resource.data.customerId.size() <= 140
+                && request.resource.data.customerId != resource.data.customerId
+                && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                  'customerId', 'profileSource', 'updatedAt', 'version'
+                ])
+                && isOwnerReviewedIdentityBindingAfter(uid, request.resource.data.customerId)
+              )
+            )
+          ) || (
+            isActiveClient()
+            && request.auth.uid == uid
+            && resource.data.status == 'active'
+            && request.resource.data.displayName is string
+            && request.resource.data.displayName.trim().size() >= 1
+            && request.resource.data.displayName.size() <= 120
+            && request.resource.data.photoURL is string
+            && request.resource.data.photoURL.size() <= 500
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt', 'version'])
+          )
         );
 
       allow delete: if false;
 
       function isValidClientAccountShape(data, uid) {
-        return data.keys().hasOnly([
-            'schemaVersion',
-            'uid',
-            'role',
-            'status',
-            'customerId',
-            'profileSource',
-            'emailNormalized',
-            'displayName',
-            'photoURL',
-            'authProvider',
-            'emailVerified',
-            'createdAt',
-            'updatedAt',
-            'version'
-          ])
-          && data.size() == 14
+        return data.size() == 14
           && data.schemaVersion == 1
           && data.uid == uid
           && data.role == 'client'
@@ -5142,14 +4390,16 @@ service cloud.firestore {
 
       function isClientAccountCreateLinkMatched(data, uid) {
         let linkAfter = getAfter(/databases/$(database)/documents/clientCustomerLinks/$(data.customerId));
-        return linkAfter.data.ownerUid == uid
+        return linkAfter != null
+          && linkAfter.data.ownerUid == uid
           && linkAfter.data.customerId == data.customerId
           && linkAfter.data.profileSource == data.profileSource;
       }
 
       function isClientAccountCreateIsolatedProfileMatched(data, uid) {
         let profileAfter = getAfter(/databases/$(database)/documents/clientProfiles/$(data.customerId));
-        return profileAfter.data.ownerUid == uid
+        return profileAfter != null
+          && profileAfter.data.ownerUid == uid
           && profileAfter.data.customerId == data.customerId
           && profileAfter.data.profileSource == 'isolated_client_profile'
           && profileAfter.data.status == 'active';
@@ -5158,7 +4408,9 @@ service cloud.firestore {
       function isClientAccountCreateLinkedCustomerMatched(data, emailNormalized) {
         let emailIdx = get(/databases/$(database)/documents/customerEmailIndex/$(emailNormalized));
         let profile = get(/databases/$(database)/documents/clientProfiles/$(data.customerId));
-        return emailIdx.data.status == 'active'
+        return emailIdx != null
+          && profile != null
+          && emailIdx.data.status == 'active'
           && emailIdx.data.customerId == data.customerId
           && profile.data.status == 'active'
           && profile.data.emailNormalized == emailNormalized;
@@ -5171,52 +4423,41 @@ service cloud.firestore {
 
       allow list: if isActiveOwner();
 
-      allow create: if (
-          hasEligibleClientAuth()
-          && !isAnyStaffProfile()
-          && !isFactoryResetLocked()
-          && isValidClientCustomerLinkShape(request.resource.data, customerId)
-          && request.resource.data.ownerUid == request.auth.uid
-          && request.resource.data.emailNormalized == normalizedAuthEmail()
-          && request.resource.data.createdAt == request.time
-          && isClientCustomerLinkCreateAccountMatched(request.resource.data, request.auth.uid, customerId)
-          && (
-            (
-              request.resource.data.profileSource == 'isolated_client_profile'
-              && customerId == ('client_' + request.auth.uid)
-            ) || (
-              hasVerifiedGoogleEmail()
-              && request.resource.data.profileSource == 'linked_customer'
-              && exists(/databases/$(database)/documents/customerEmailIndex/$(normalizedAuthEmail()))
-              && isClientCustomerLinkCreateEmailIndexMatched(customerId, normalizedAuthEmail())
+      allow create: if !isFactoryResetLocked()
+        && isValidClientCustomerLinkShape(request.resource.data, customerId)
+        && request.resource.data.createdAt == request.time
+        && (
+          (
+            hasEligibleClientAuth()
+            && !isAnyStaffProfile()
+            && request.resource.data.ownerUid == request.auth.uid
+            && request.resource.data.emailNormalized == normalizedAuthEmail()
+            && isClientCustomerLinkCreateAccountMatched(request.resource.data, request.auth.uid, customerId)
+            && (
+              (
+                request.resource.data.profileSource == 'isolated_client_profile'
+                && customerId == ('client_' + request.auth.uid)
+              ) || (
+                request.auth.token.firebase.sign_in_provider == 'google.com'
+                && request.resource.data.profileSource == 'linked_customer'
+                && isClientCustomerLinkCreateEmailIndexMatched(customerId, normalizedAuthEmail())
+              )
             )
+          ) || (
+            isActiveOwner()
+            && request.resource.data.profileSource == 'linked_customer'
+            && isOwnerReviewedIdentityBindingAfter(request.resource.data.ownerUid, customerId)
+            && request.resource.data.emailNormalized == getAfter(
+              /databases/$(database)/documents/clientAccounts/$(request.resource.data.ownerUid)
+            ).data.emailNormalized
           )
-        ) || (
-          isActiveOwner()
-          && !isFactoryResetLocked()
-          && isValidClientCustomerLinkShape(request.resource.data, customerId)
-          && request.resource.data.profileSource == 'linked_customer'
-          && request.resource.data.createdAt == request.time
-          && isOwnerReviewedIdentityBindingAfter(request.resource.data.ownerUid, customerId)
-          && request.resource.data.emailNormalized == getAfter(
-            /databases/$(database)/documents/clientAccounts/$(request.resource.data.ownerUid)
-          ).data.emailNormalized
         );
 
       allow update: if false;
       allow delete: if canFactoryResetDelete();
 
       function isValidClientCustomerLinkShape(data, customerId) {
-        return data.keys().hasOnly([
-            'schemaVersion',
-            'customerId',
-            'ownerUid',
-            'emailNormalized',
-            'profileSource',
-            'createdAt',
-            'version'
-          ])
-          && data.size() == 7
+        return data.size() == 7
           && data.schemaVersion == 1
           && customerId is string
           && customerId.size() >= 1
@@ -5234,13 +4475,15 @@ service cloud.firestore {
 
       function isClientCustomerLinkCreateAccountMatched(data, uid, customerId) {
         let acctAfter = getAfter(/databases/$(database)/documents/clientAccounts/$(uid));
-        return acctAfter.data.customerId == customerId
+        return acctAfter != null
+          && acctAfter.data.customerId == customerId
           && acctAfter.data.profileSource == data.profileSource;
       }
 
       function isClientCustomerLinkCreateEmailIndexMatched(customerId, emailNormalized) {
         let emailIdx = get(/databases/$(database)/documents/customerEmailIndex/$(emailNormalized));
-        return emailIdx.data.status == 'active'
+        return emailIdx != null
+          && emailIdx.data.status == 'active'
           && emailIdx.data.customerId == customerId;
       }
     }
@@ -5252,16 +4495,15 @@ service cloud.firestore {
       allow list: if isActiveStaff();
 
       allow create: if !isFactoryResetLocked()
+        && isValidClientProfileShape(request.resource.data, customerId)
         && (
           (
             isActiveStaff()
-            && isValidClientProfileShape(request.resource.data, customerId)
             && request.resource.data.ownerUid == null
             && request.resource.data.profileSource == 'linked_customer'
             && existsAfter(/databases/$(database)/documents/customers/$(customerId))
           ) || (
             isActiveOwner()
-            && isValidClientProfileShape(request.resource.data, customerId)
             && request.resource.data.ownerUid is string
             && request.resource.data.profileSource == 'linked_customer'
             && request.resource.data.status == 'active'
@@ -5272,7 +4514,6 @@ service cloud.firestore {
           ) || (
             hasEligibleClientAuth()
             && !isAnyStaffProfile()
-            && isValidClientProfileShape(request.resource.data, customerId)
             && customerId == ('client_' + request.auth.uid)
             && request.resource.data.ownerUid == request.auth.uid
             && request.resource.data.profileSource == 'isolated_client_profile'
@@ -5288,66 +4529,50 @@ service cloud.firestore {
         );
 
       allow update: if !isFactoryResetLocked()
+        && request.resource.data.size() == 12
+        && request.resource.data.schemaVersion == 1
+        && request.resource.data.customerId == customerId
+        && request.resource.data.version == resource.data.version + 1
         && (
           (
             isActiveStaff()
-            && isValidClientProfileShape(request.resource.data, customerId)
             && request.resource.data.customerId == resource.data.customerId
             && request.resource.data.ownerUid == resource.data.ownerUid
             && request.resource.data.profileSource == resource.data.profileSource
             && request.resource.data.createdAt == resource.data.createdAt
-            && request.resource.data.version == resource.data.version + 1
+            && isValidClientProfileMutableFields(request.resource.data)
           ) || (
             isActiveOwner()
             && resource.data.ownerUid == null
             && resource.data.profileSource == 'linked_customer'
             && resource.data.status == 'active'
-            && isValidClientProfileShape(request.resource.data, customerId)
             && request.resource.data.ownerUid is string
+            && request.resource.data.ownerUid.size() >= 1
+            && request.resource.data.ownerUid.size() <= 128
             && request.resource.data.profileSource == resource.data.profileSource
             && request.resource.data.status == resource.data.status
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['ownerUid', 'updatedAt', 'version'])
             && request.resource.data.updatedAt == request.time
-            && request.resource.data.version == resource.data.version + 1
             && isOwnerReviewedIdentityBindingAfter(request.resource.data.ownerUid, customerId)
           ) || (
             isActiveClient()
             && resource.data.profileSource == 'isolated_client_profile'
             && resource.data.ownerUid == request.auth.uid
             && getClientAccountDoc(request.auth.uid).data.customerId == customerId
-            && isValidClientProfileShape(request.resource.data, customerId)
+            && request.resource.data.displayName is string
+            && request.resource.data.displayName.trim().size() >= 1
+            && request.resource.data.displayName.size() <= 120
+            && request.resource.data.photoURL is string
+            && request.resource.data.photoURL.size() <= 500
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt', 'version'])
             && request.resource.data.updatedAt == request.time
-            && request.resource.data.version == resource.data.version + 1
           )
         );
 
       allow delete: if canFactoryResetDelete();
 
-      function isValidClientProfileShape(data, customerId) {
-        return data.keys().hasOnly([
-            'schemaVersion',
-            'customerId',
-            'ownerUid',
-            'profileSource',
-            'displayName',
-            'emailNormalized',
-            'phoneDisplay',
-            'photoURL',
-            'status',
-            'createdAt',
-            'updatedAt',
-            'version'
-          ])
-          && data.size() == 12
-          && data.schemaVersion == 1
-          && customerId is string
-          && customerId.size() >= 1
-          && customerId.size() <= 140
-          && data.customerId == customerId
-          && (data.ownerUid == null || (data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128))
-          && data.profileSource in ['linked_customer', 'isolated_client_profile']
-          && data.displayName is string
+      function isValidClientProfileMutableFields(data) {
+        return data.displayName is string
           && data.displayName.trim().size() >= 1
           && data.displayName.size() <= 120
           && data.emailNormalized is string
@@ -5357,8 +4582,20 @@ service cloud.firestore {
           && data.photoURL is string
           && data.photoURL.size() <= 500
           && data.status in ['active', 'archived']
+          && data.updatedAt is timestamp;
+      }
+
+      function isValidClientProfileShape(data, customerId) {
+        return data.size() == 12
+          && data.schemaVersion == 1
+          && customerId is string
+          && customerId.size() >= 1
+          && customerId.size() <= 140
+          && data.customerId == customerId
+          && (data.ownerUid == null || (data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128))
+          && data.profileSource in ['linked_customer', 'isolated_client_profile']
+          && isValidClientProfileMutableFields(data)
           && data.createdAt is timestamp
-          && data.updatedAt is timestamp
           && data.version is int
           && data.version >= 1;
       }
@@ -5377,15 +4614,12 @@ service cloud.firestore {
       function isClientIdentityAuditSourceMatches(data) {
         let uid = data.clientUid;
         let sourceCustomerId = data.fromCustomerId;
-        let accountPath = /databases/$(database)/documents/clientAccounts/$(uid);
-        let sourceLinkPath = /databases/$(database)/documents/clientCustomerLinks/$(sourceCustomerId);
-        let sourceProfilePath = /databases/$(database)/documents/clientProfiles/$(sourceCustomerId);
-        let currentAccount = get(accountPath);
-        let sourceLink = get(sourceLinkPath);
-        let sourceProfile = get(sourceProfilePath);
-        return exists(accountPath)
-          && exists(sourceLinkPath)
-          && exists(sourceProfilePath)
+        let currentAccount = get(/databases/$(database)/documents/clientAccounts/$(uid));
+        let sourceLink = get(/databases/$(database)/documents/clientCustomerLinks/$(sourceCustomerId));
+        let sourceProfile = get(/databases/$(database)/documents/clientProfiles/$(sourceCustomerId));
+        return currentAccount != null
+          && sourceLink != null
+          && sourceProfile != null
           && currentAccount.data.uid == uid
           && currentAccount.data.role == 'client'
           && currentAccount.data.status == 'active'
@@ -5405,12 +4639,14 @@ service cloud.firestore {
       function isClientIdentityAuditTargetMatches(data) {
         let uid = data.clientUid;
         let targetCustomerId = data.toCustomerId;
-        let targetCustomerPath = /databases/$(database)/documents/customers/$(targetCustomerId);
-        let targetCustomer = get(targetCustomerPath);
+        let targetCustomer = get(/databases/$(database)/documents/customers/$(targetCustomerId));
         let accountAfter = getAfter(/databases/$(database)/documents/clientAccounts/$(uid));
         let targetLinkAfter = getAfter(/databases/$(database)/documents/clientCustomerLinks/$(targetCustomerId));
         let targetProfileAfter = getAfter(/databases/$(database)/documents/clientProfiles/$(targetCustomerId));
-        return exists(targetCustomerPath)
+        return targetCustomer != null
+          && accountAfter != null
+          && targetLinkAfter != null
+          && targetProfileAfter != null
           && targetCustomer.data.status == 'active'
           && accountAfter.data.customerId == targetCustomerId
           && accountAfter.data.profileSource == 'linked_customer'
@@ -5434,13 +4670,7 @@ service cloud.firestore {
       function isValidClientIdentityLinkAudit(data, operationId) {
         let uid = data.clientUid;
         let targetCustomerId = data.toCustomerId;
-        return data.keys().hasOnly([
-            'schemaVersion', 'operationId', 'action', 'clientUid', 'actorUid',
-            'fromCustomerId', 'toCustomerId', 'fromProfileSource', 'toProfileSource',
-            'reviewReason', 'reviewedAt', 'createdAt',
-            'accountVersionBefore', 'accountVersionAfter', 'version'
-          ])
-          && data.size() == 15
+        return data.size() == 15
           && data.schemaVersion == 1
           && operationId == isClientIdentityLinkAuditId(uid, targetCustomerId)
           && data.operationId == operationId

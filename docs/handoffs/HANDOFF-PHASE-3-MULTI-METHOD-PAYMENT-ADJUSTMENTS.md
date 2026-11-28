@@ -33,7 +33,7 @@ Phase 3 delivers the complete domain engine, transactional persistence, security
    - Updated `updateOrRescheduleBooking()` and `BookingFormDialog.jsx` so scope/duration price changes on an issued invoice atomically record an `/adjustments` document requiring a non-empty `pricingAdjustmentReason` (`3..300` chars) and preserving `financialSnapshot`, instead of overwriting invoice totals directly (`booking/invoice-not-issued-for-adjustment`, `booking/adjustment-reason-required`).
    - Added `isValidInvoiceDraftIssueUpdate` (`draft -> issued`) in `firestore.rules` + `issueDraftInvoice()` in `invoice-service.js`.
    - Updated `reviewInvitations.update` and `customerReviews.create` in `firestore.rules` to `(request.auth == null || isActiveClient())` so signed-in active Clients can submit post-session reviews.
-   - Optimized `invoices.update` rules (`isValidInvoiceMutableUpdateBase` + factored lifecycle/immutable checks) to stay well within Firestore's 1,000-expression evaluation budget (`firestore.rules` at initial Phase 3 commit `47c3a5e` measured `235,980` LF UTF-8 bytes / `241,463` Windows CRLF disk bytes; subsequently localized from `202` -> `30` root helpers, measuring `244,017` LF UTF-8 bytes / `249,490` CRLF disk bytes, strictly under Firebase's `262,144`-byte source limit).
+   - Optimized `firestore.rules` through two passes: first localizing helpers at `13beb82` (`244,017` LF bytes, which still compiled to `331,195` backend bytes because Firebase Rules inlines helpers per rule), and then applying AST/inlining & structural deduplication (`208,757` LF UTF-8 bytes / `213,460` Windows CRLF disk bytes; `28` root + `172` localized = `200` helpers; grouped AST tokens `gFn` down `-27.3%` from `75,041 -> 54,582`, per-operation `eFn` down `-20.9%` from `83,234 -> 65,856`) while staying within Firestore's 1,000-expression runtime budget without duplicating `FocusedPricingUpdate`.
    - Extended Factory Reset v1 (`factory-reset-config.js`, `factory-reset-repository.js`, `factory-reset-service.js`, `FactoryResetResult.jsx`, `factory-reset.test.jsx`) to `29` manifest targets with `invoices_adjustments` (`order: 9.5`) deleted cleanly before parent `invoices`.
 
 ---
@@ -67,8 +67,8 @@ Phase 3 delivers the complete domain engine, transactional persistence, security
 All checks ran locally after final code, rules, scope-localization, and test edits (`git diff --check`: `exit=0`):
 
 1. **Firestore Rules Scope Audit (`npm run audit:rules:scope`) — PASS (`exit=0`)**
-   - Validated `43` collection-level matches + `4` nested subcollection matches (`47` non-root matches), `201` total helpers (`30` cross-collection helpers retained at root, `171` collection/subcollection-localized helpers, `0` localizable root candidates remaining, `0` unused helpers, `0` scope/wildcard resolution errors).
-   - Source size after localization: `244,017` LF-normalized UTF-8 bytes (`249,490` Windows CRLF disk bytes), strictly below the `262,144`-byte source limit. *(Reconciles earlier note: at initial commit `47c3a5e`, `241,463` bytes was the Windows CRLF disk byte count / API character display, whereas LF-normalized UTF-8 source bytes were `235,980` bytes; see Section 4 below for production compiled-executable limits.)*
+   - Validated `43` collection-level matches + `4` nested subcollection matches (`47` non-root matches), `200` total helpers (`28` cross-collection helpers retained at root, `172` collection/subcollection-localized helpers, `0` localizable root candidates remaining, `0` unused helpers, `0` scope/wildcard resolution errors).
+   - Source size after AST optimization: `208,757` LF-normalized UTF-8 bytes (`213,460` Windows CRLF disk bytes), strictly below the `262,144`-byte source limit (`gFn: 54,582` `-27.3%` vs `13beb82`; `eFn: 65,856` `-20.9%` vs `13beb82`).
 
 2. **`npm run verify:phase1` — PASS (`4/4` stages at Phase 3 baseline `47c3a5e` prerequisites)**
    - Recorded prior Phase 1 baseline gate on `feature/phase-3-multi-method-payments-staff-cash-adjustments`: `32/32` test files (`270/270` tests), Real Rules Emulator `PASS`, Vite `PASS` (`logs/phase1/phase1-gates-2026-11-28T07-12-24-948Z.txt`).
@@ -78,24 +78,23 @@ All checks ran locally after final code, rules, scope-localization, and test edi
 
 4. **`npm run verify:phase3` (Latest Post-Remediation Gate) — PASS (`4/4` stages)**
    - **ESLint (`npm run lint`):** `PASS` (`exit=0`, `0` errors)
-   - **Vitest (`npm run test:run`):** `PASS` (`exit=0`, `33/33` test files, `273/273` tests passed, `34.04s`, including `rules-scope-audit.test.js` and `public-availability.test.jsx`)
-   - **Real Firestore Security Rules Emulator (`npm run test:rules:diagnostics`):** `PASS` (`exit=0`, `ALL FIRESTORE SECURITY RULES TESTS PASSED (REAL EMULATOR)!`; log `logs/firestore-rules/rules-diagnostics-2026-11-28T10-57-15-796Z.txt`)
-   - **Production Build (`npm run build`):** `PASS` (`exit=0`, `4277` modules transformed, `12.66s`; known Vite large-chunk warning preserved)
-   - **Gate Log:** `logs/phase3/phase3-gates-2026-11-28T10-56-11-643Z.txt`
+   - **Vitest (`npm run test:run`):** `PASS` (`exit=0`, `33/33` test files, `273/273` tests passed, `53.18s`, including `rules-scope-audit.test.js` and `public-availability.test.jsx`)
+   - **Real Firestore Security Rules Emulator (`npm run test:rules:diagnostics`):** `PASS` (`exit=0`, `21/21` suites — `ALL FIRESTORE SECURITY RULES TESTS PASSED (REAL EMULATOR)!`; log `logs/firestore-rules/rules-diagnostics-2026-11-28T12-14-16-121Z.txt`)
+   - **Production Build (`npm run build`):** `PASS` (`exit=0`, `4277` modules transformed, `11.92s`; known Vite large-chunk warning preserved)
+   - **Gate Log:** `logs/phase3/phase3-gates-2026-11-28T12-12-47-696Z.txt`
 
 ---
 
-## 4. Production Rules Compiled-Size Incident & Local Scope Remediation
+## 4. Production Rules Compiled-Size Incident & Local AST/Scope Remediation
 
 - **Owner Review Status:** Phase 3 remains **READY FOR OWNER REVIEW** (unless separately accepted by the Owner).
 - **Production Release Incident (`studio37classic`):**
   - Production `projects/studio37classic/releases/cloud.firestore` currently remains active on the prior Ruleset **`2ca8e80a-50ee-4a5d-8d6d-913d3c91cab9`** (`updateTime: 2026-11-24T15:26:52.373102Z`).
-  - Phase 3 Ruleset **`65f12907-04f3-40e8-9ff2-278ac527da9d`** (exact SHA-256 `730cb06bb1805de3e9225374e94995d88024bef646693c7a00b258a04c8655f4` matching `47c3a5e:firestore.rules`, `235,980` LF UTF-8 source bytes) is **NOT active in production** because Firebase rejected release activation with:
-    `HTTP 400 INVALID_ARGUMENT: Total size of compiled executables must be smaller than 256000 bytes (actual: 331716 bytes)`.
-- **Local Scope-Localization Remediation Executed:**
-  - Root cause: `202` helper functions declared inside the root `match /databases/{database}/documents` scope were inherited across `47` child match blocks, inflating the compiled executable above Firebase's `256,000`-byte ceiling.
-  - Remediation (`docs/architecture/FIRESTORE-RULES-SCOPE-OPTIMIZATION.md`): retained only the `30` genuinely cross-collection shared helpers at root, relocated `171` collection/subcollection-specific helpers into their narrowest valid enclosing `match` block (placed cleanly after `allow` blocks), and removed the proven-unused helper `isValidBookingCreate` (`0` callers; inline `allow create` predicates in `/bookings/{bookingId}` already enforce every constraint).
-  - Post-remediation compiled executable size: **`NOT MEASURED`** locally (`.firebaserc` configures only production `studio37classic`; the Firestore Emulator tests rule semantics and expression budgets rather than production binary executable bytes). Verification of compiled executable bytes strictly below `256,000` bytes must occur during the next separately authorized, controlled production publish.
+  - Phase 3 Ruleset **`65f12907-04f3-40e8-9ff2-278ac527da9d`** (`47c3a5e:firestore.rules`) was rejected at `331,716` compiled bytes, and scope-localization-only commit **`13beb82`** was subsequently rejected at **`331,195` compiled bytes** (`HTTP 400 INVALID_ARGUMENT: Total size of compiled executables must be smaller than 256000 bytes`), proving scope localization alone saved only `521` backend bytes due to Firebase's AST helper inlining.
+- **Local Scope + AST-Compression Remediation Executed:**
+  - Follow-up remediation (`docs/architecture/FIRESTORE-RULES-SCOPE-OPTIMIZATION.md`) compressed inlined rule expressions across root auth/ownership (`hasVerifiedGoogleEmail` localized, `isClientUidOwner` + `getFactoryResetOperation` removed, `hasEligibleClientToken` separated from email regex provisioning), merged strictly symmetric `get, list` / `create, update` rules (`197 -> 184` allow rules), removed redundant `isValidBookingFocusedPricingUpdate` (`796` tokens) while keeping `bookings` within the `1,000` runtime expression limit, modularized `inventoryItems`/`galleryItems`/`clientProfiles`/`clientAccounts`/`reviewInvitations`/`customerReviews` update shapes, and consolidated `clientReservations` canonical sync queries.
+  - This reduced grouped AST size by **`-27.3%` (`gFn: 75,041 -> 54,582`)** and per-op AST size by **`-20.9%` (`eFn: 83,234 -> 65,856`)** at **`208,757` LF source bytes** while retaining all `47` collection/subcollection scopes (`28` root, `172` localized, `0` localizable candidates, `0` unused helpers).
+  - Post-remediation compiled executable size remains **`NOT MEASURED`** locally (`.firebaserc` configures only production `studio37classic`; the Firestore Emulator tests semantics and expression budgets rather than production compiled executable bytes). Verify actual backend size `< 256,000` bytes with `firebase deploy --only firestore:rules --project studio37classic --debug` when authorized.
 
 ---
 

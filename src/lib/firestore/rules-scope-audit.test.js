@@ -102,9 +102,9 @@ service cloud.firestore {
     expect(report.metrics.collectionLevelMatchCount).toBe(43);
     expect(report.metrics.nestedMatchCount).toBe(4);
     expect(report.metrics.totalMatchesExcludingRoot).toBe(47);
-    expect(report.metrics.rootHelpersCount).toBe(30);
-    expect(report.metrics.localizedHelpersCount).toBe(171);
-    expect(report.metrics.totalHelpers).toBe(201);
+    expect(report.metrics.rootHelpersCount).toBe(28);
+    expect(report.metrics.localizedHelpersCount).toBe(172);
+    expect(report.metrics.totalHelpers).toBe(200);
     expect(report.metrics.localizableRootCandidatesCount).toBe(0);
     expect(report.metrics.unusedHelpersCount).toBe(0);
     expect(report.metrics.scopeResolutionErrorCount).toBe(0);
