@@ -4,21 +4,15 @@ service cloud.firestore {
   match /databases/{database}/documents {
 
     function isActiveStaff() {
-      let profile = request.auth != null
-        ? get(/databases/$(database)/documents/staffProfiles/$(request.auth.uid))
-        : null;
-      return profile != null
-        && profile.data.active == true
-        && profile.data.role in ['owner', 'staff'];
+      return request.auth != null
+        && get(/databases/$(database)/documents/staffProfiles/$(request.auth.uid)).data.active == true
+        && get(/databases/$(database)/documents/staffProfiles/$(request.auth.uid)).data.role in ['owner', 'staff'];
     }
 
     function isActiveOwner() {
-      let profile = request.auth != null
-        ? get(/databases/$(database)/documents/staffProfiles/$(request.auth.uid))
-        : null;
-      return profile != null
-        && profile.data.active == true
-        && profile.data.role == 'owner';
+      return request.auth != null
+        && get(/databases/$(database)/documents/staffProfiles/$(request.auth.uid)).data.active == true
+        && get(/databases/$(database)/documents/staffProfiles/$(request.auth.uid)).data.role == 'owner';
     }
 
     function isAnyStaffProfile() {
@@ -60,13 +54,11 @@ service cloud.firestore {
     }
 
     function isValidActiveClientAccountDoc(uid) {
-      let acct = getClientAccountDoc(uid);
-      return acct != null
-        && acct.data.uid == uid
-        && acct.data.role == 'client'
-        && acct.data.status == 'active'
-        && acct.data.customerId is string
-        && acct.data.customerId.size() >= 1;
+      return getClientAccountDoc(uid).data.uid == uid
+        && getClientAccountDoc(uid).data.role == 'client'
+        && getClientAccountDoc(uid).data.status == 'active'
+        && getClientAccountDoc(uid).data.customerId is string
+        && getClientAccountDoc(uid).data.customerId.size() >= 1;
     }
 
     function isActiveClient() {
@@ -76,15 +68,13 @@ service cloud.firestore {
     }
 
     function isActiveClientCustomerMatchForClient(uid, customerId) {
-      let acct = getClientAccountDoc(uid);
-      let link = get(/databases/$(database)/documents/clientCustomerLinks/$(customerId));
-      return link != null
-        && acct.data.profileSource in ['linked_customer', 'isolated_client_profile']
-        && acct.data.customerId == customerId
-        && link.data.ownerUid == uid
-        && link.data.profileSource == acct.data.profileSource
+      return getClientAccountDoc(uid).data.profileSource in ['linked_customer', 'isolated_client_profile']
+        && getClientAccountDoc(uid).data.customerId == customerId
+        && get(/databases/$(database)/documents/clientCustomerLinks/$(customerId)).data.ownerUid == uid
+        && get(/databases/$(database)/documents/clientCustomerLinks/$(customerId)).data.profileSource
+          == getClientAccountDoc(uid).data.profileSource
         && (
-          acct.data.profileSource == 'linked_customer'
+          getClientAccountDoc(uid).data.profileSource == 'linked_customer'
           || customerId == ('client_' + uid)
         );
     }
@@ -133,16 +123,14 @@ service cloud.firestore {
     }
 
       function isFactoryResetLocked() {
-        let op = get(/databases/$(database)/documents/systemOperations/factoryReset);
-        return op != null && op.data.status in ['running', 'paused', 'failed'];
+        return get(/databases/$(database)/documents/systemOperations/factoryReset).data.status
+          in ['running', 'paused', 'failed'];
       }
 
     function isFactoryResetRunning() {
-      let op = get(/databases/$(database)/documents/systemOperations/factoryReset);
-      return op != null
-        && op.data.status == 'running'
-        && op.data.operationId is string
-        && op.data.operationId.size() >= 8;
+      return get(/databases/$(database)/documents/systemOperations/factoryReset).data.status == 'running'
+        && get(/databases/$(database)/documents/systemOperations/factoryReset).data.operationId is string
+        && get(/databases/$(database)/documents/systemOperations/factoryReset).data.operationId.size() >= 8;
     }
 
     function canFactoryResetDelete() {
@@ -535,7 +523,6 @@ service cloud.firestore {
                         && request.resource.data.mergedIntoCustomerId == resource.data.mergedIntoCustomerId)))
         );
 
-      allow delete: if canFactoryResetDelete();
 
       function isValidCustomerShape(data, customerId) {
         return data.keys().hasOnly([
@@ -614,7 +601,6 @@ service cloud.firestore {
         && isValidPhoneIndex(request.resource.data)
         && request.resource.data.version == (resource == null ? 1 : resource.data.version + 1);
 
-      allow delete: if canFactoryResetDelete();
 
       function isValidPhoneIndex(data) {
         return data.size() == 6
@@ -648,7 +634,6 @@ service cloud.firestore {
         && !isFactoryResetLocked()
         && isValidBookingUpdate(request.resource.data, resource.data, bookingId);
 
-      allow delete: if canFactoryResetDelete();
 
       function isActiveLinkedCrmClientCustomerMatch(uid, customerId) {
         let acct = getClientAccountDoc(uid);
@@ -1203,7 +1188,6 @@ service cloud.firestore {
         && !isFactoryResetLocked()
         && isValidClientReservationShape(request.resource.data, bookingId)
         && isClientReservationCanonicalSynced(request.resource.data, bookingId);
-      allow delete: if canFactoryResetDelete();
 
       function isClientReservationBookingDataMatched(data, b) {
         return b.get('clientUid', '') == data.clientUid
@@ -1338,8 +1322,7 @@ service cloud.firestore {
         && request.resource.data.slotStartMinute % 30 == 0
         && isValidSlotCanonicalBookingAfter(request.resource.data);
 
-      allow delete: if (!isFactoryResetLocked() && isActiveStaff())
-        || canFactoryResetDelete();
+      allow delete: if !isFactoryResetLocked() && isActiveStaff();
 
       function isValidSlotCanonicalBookingAfter(data) {
         let bookingAfter = getAfter(/databases/$(database)/documents/bookings/$(data.bookingId));
@@ -1375,7 +1358,6 @@ service cloud.firestore {
         );
 
       allow update: if false;
-      allow delete: if canFactoryResetDelete();
     }
 
     match /invoices/{invoiceId} {
@@ -1461,7 +1443,6 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if canFactoryResetDelete();
 
       function isClientReadableInvoiceData(data) {
         return data != null
@@ -1779,7 +1760,6 @@ service cloud.firestore {
         && isValidPaymentTransactionCreate(request.resource.data, transactionId);
 
       allow update: if false;
-      allow delete: if canFactoryResetDelete();
 
       function isValidReversalOriginalPayment(data) {
         let orig = get(/databases/$(database)/documents/paymentTransactions/$(data.reversalOfTransactionId));
@@ -1916,7 +1896,6 @@ service cloud.firestore {
             && isValidStaffEvidenceRejectUpdate(request.resource.data))
         );
 
-      allow delete: if canFactoryResetDelete();
 
       // ------------------------------------------------------------------
       // Payment Evidence & Verification v1 Helpers
@@ -2098,7 +2077,6 @@ service cloud.firestore {
       allow list: if isActiveStaff();
       allow create, update: if !isFactoryResetLocked()
         && isValidPaymentEvidenceLockWrite(request.resource.data, resource, invoiceId);
-      allow delete: if canFactoryResetDelete();
 
       function isValidPaymentEvidenceLockWrite(nextData, prevRes, invoiceId) {
         let invDoc = get(/databases/$(database)/documents/invoices/$(invoiceId));
@@ -2156,7 +2134,6 @@ service cloud.firestore {
         && existsAfter(/databases/$(database)/documents/bookings/$(request.resource.data.bookingId))
         && getAfter(/databases/$(database)/documents/bookings/$(request.resource.data.bookingId)).data.reservationStatus == 'expired';
       allow update: if false;
-      allow delete: if canFactoryResetDelete();
     }
 
     match /commissionBatches/{batchId} {
@@ -2167,7 +2144,6 @@ service cloud.firestore {
         && isValidCommissionBatchCreate(request.resource.data, batchId);
 
       allow update: if false;
-      allow delete: if canFactoryResetDelete();
 
       function isValidCommissionBatchCreate(data, batchId) {
         let staffEntryId = 'bk_commission_' + batchId + '_staff';
@@ -2219,7 +2195,6 @@ service cloud.firestore {
         && isValidCommissionPostingItemCreate(request.resource.data, itemId);
 
       allow update: if false;
-      allow delete: if canFactoryResetDelete();
 
       function isCommissionItemAmountsMatchingSnapshot(data, snap) {
         return snap is map
@@ -2312,7 +2287,6 @@ service cloud.firestore {
           || isValidManualBookkeepingReversalMarkUpdate(request.resource.data, resource.data, entryId)
         );
 
-      allow delete: if canFactoryResetDelete();
 
       function isValidCommissionBookkeepingEntryCreate(data, entryId) {
         let batchAfter = getAfter(/databases/$(database)/documents/commissionBatches/$(data.sourceId));
@@ -2538,7 +2512,6 @@ service cloud.firestore {
         && isValidBookkeepingSettlementCreate(request.resource.data, settlementId);
 
       allow update: if false;
-      allow delete: if canFactoryResetDelete();
 
       function isValidBookkeepingSettlementCreate(data, settlementId) {
         let prevEntry = get(/databases/$(database)/documents/bookkeepingEntries/$(data.entryId));
@@ -2612,7 +2585,6 @@ service cloud.firestore {
         && isValidCommissionReviewResolutionCreate(request.resource.data, resolutionId);
 
       allow update: if false;
-      allow delete: if canFactoryResetDelete();
 
       function isValidCommissionReviewResolutionCreate(data, resolutionId) {
         let booking = get(/databases/$(database)/documents/bookings/$(resolutionId));
@@ -2677,7 +2649,6 @@ service cloud.firestore {
           || isValidInventoryMovementLinkedUpdate(request.resource.data, resource.data, itemId)
         );
 
-      allow delete: if canFactoryResetDelete();
 
       function isValidInventoryCategory(catId) {
         return catId in [
@@ -2917,7 +2888,6 @@ service cloud.firestore {
         && isValidInventoryMovementCreate(request.resource.data, movementId);
 
       allow update: if false;
-      allow delete: if canFactoryResetDelete();
 
       function isValidInventoryMovementType(movementType, itemType) {
         return movementType == 'opening_stock'
@@ -3218,8 +3188,9 @@ service cloud.firestore {
         && isValidPublicAvailabilityProjectionShape(request.resource.data)
         && isPublicAvailabilityMatchedToCanonicalBookingAfter(request.resource.data, bookingId);
 
-      allow delete: if (!isFactoryResetLocked() && isActiveStaff() && isPublicAvailabilityDeleteAllowedAfter(bookingId))
-        || canFactoryResetDelete();
+      allow delete: if !isFactoryResetLocked()
+        && isActiveStaff()
+        && isPublicAvailabilityDeleteAllowedAfter(bookingId);
 
       function isValidPublicAvailabilityProjectionShape(data) {
         return data.size() == 6
@@ -3396,7 +3367,6 @@ service cloud.firestore {
           || (isActiveClient() && isValidBookingRequestClientOfferResponseUpdate(request.resource.data, resource.data, requestId))
         );
 
-      allow delete: if canFactoryResetDelete();
 
       function isValidPublicBookingRequestUpdateKeys(nextData, prevData) {
         return nextData.diff(prevData).affectedKeys().hasOnly([
@@ -3991,7 +3961,6 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if canFactoryResetDelete();
 
       function isValidReviewInvitationShape(data) {
         return data.size() == 13
@@ -4070,7 +4039,6 @@ service cloud.firestore {
         && !exists(/databases/$(database)/documents/customerReviews/$(bookingId))
         && isValidInvitationIndexTargetAfter(bookingId, request.resource.data.activeInvitationId);
 
-      allow delete: if canFactoryResetDelete();
 
       function isValidInvitationIndexTargetAfter(bookingId, invId) {
         let invAfter = getAfter(/databases/$(database)/documents/reviewInvitations/$(invId));
@@ -4226,8 +4194,7 @@ service cloud.firestore {
         && isValidCustomerEmailIndex(request.resource.data, normalizedEmail)
         && request.resource.data.version == (resource == null ? 1 : resource.data.version + 1);
 
-      allow delete: if (isActiveStaff() && !isFactoryResetLocked())
-        || canFactoryResetDelete();
+      allow delete: if isActiveStaff() && !isFactoryResetLocked();
 
       function hasVerifiedGoogleEmail() {
         return request.auth != null
@@ -4464,7 +4431,6 @@ service cloud.firestore {
         );
 
       allow update: if false;
-      allow delete: if canFactoryResetDelete();
 
       function isValidClientCustomerLinkShape(data, customerId) {
         return data.size() == 7
@@ -4579,7 +4545,6 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if canFactoryResetDelete();
 
       function isValidClientProfileMutableFields(data) {
         return data.displayName is string
@@ -4708,6 +4673,39 @@ service cloud.firestore {
           && isClientIdentityAuditTargetMatches(data);
       }
     }
+
+    // Factory Reset may delete only top-level documents in the explicit operational manifest.
+    // Exact two-segment matching intentionally excludes arbitrary nested paths.
+    match /{factoryResetCollection}/{factoryResetDocumentId} {
+      allow delete: if factoryResetCollection in [
+        'publicBookingRequests',
+        'clientReservations',
+        'bookingEvents',
+        'bookingSlots',
+        'publicAvailability',
+        'paymentEvidenceLocks',
+        'paymentEvidence',
+        'paymentTransactions',
+        'invoices',
+        'refundCases',
+        'commissionReviewResolutions',
+        'commissionPostingItems',
+        'commissionBatches',
+        'bookkeepingSettlements',
+        'bookkeepingEntries',
+        'inventoryMovements',
+        'inventoryItems',
+        'customerPhoneIndex',
+        'customerEmailIndex',
+        'clientCustomerLinks',
+        'clientProfiles',
+        'customers',
+        'reviewInvitations',
+        'reviewInvitationIndexes',
+        'bookings'
+      ] && canFactoryResetDelete();
+    }
+
 
   }
 }
