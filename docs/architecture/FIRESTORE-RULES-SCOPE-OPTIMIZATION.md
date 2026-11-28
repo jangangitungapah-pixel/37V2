@@ -289,14 +289,27 @@ All `171` helpers below moved from root (`/databases/{database}/documents`) into
 
 ---
 
-### Latest Owner Deploy Attempt — Confirmed Follow-Up (2026-11-28)
+### Latest Owner Production Rules-Only Deploy — Actual Compiler Rejection (2026-11-28)
 
-- The latest full deploy after AST optimization still returned HTTP 409 for the existing `projects/studio37classic/releases/cloud.firestore` release.
-- The compiler warning `Invalid function name: isInventoryCanArchive` was confirmed: the reference remained in `isValidInventoryArchiveOrReactivateUpdate`, but the helper declaration was removed.
-- The original inventory archive invariant has been restored in the remediation follow-up: consumable on-hand quantity must be zero; equipment available, maintenance, and damaged quantities must be zero (retired quantity may remain); Staff may archive, only Owner may reactivate.
-- A real Emulator regression case was added for active-stock archive denial, Staff archive with retired-only equipment, Staff reactivation denial, and Owner reactivation approval. The latest local `npm run test:rules:diagnostics` run executed these assertions and completed successfully (`exit=0`).
-- Production compiled executable size after AST optimization remains **NOT MEASURED**. Do not interpret source-byte reduction, AST proxies, scope audit, or Emulator pass as confirmation of backend compiled-size acceptance.
-- Retry a controlled Rules-only production deploy only after current gates pass; preserve the currently active production release if Firebase again rejects the compiled executable.
+- The Owner ran `firebase deploy --only firestore:rules --project studio37classic --debug`.
+- Firebase created rejected Ruleset `d80a44bd-c404-47b3-8ecf-ed1a6b703767`, then rejected PATCH activation of `projects/studio37classic/releases/cloud.firestore` with:
+  `HTTP 400 INVALID_ARGUMENT: Total size of compiled executables must be smaller than 256000 bytes (actual: 286492 bytes)`.
+- The Firebase CLI then attempted a POST fallback for the already-existing release and printed HTTP 409 `Release ... already exists`. The **actual root cause is the compiler size rejection**, not the fallback 409.
+- The Rules release PATCH failed; no successful activation was reported. The previously active production Ruleset remains the last confirmed release `2ca8e80a-50ee-4a5d-8d6d-913d3c91cab9` unless separately verified otherwise. The rejected Ruleset was created but its compiled executable was not activated.
+- Required reduction from the measured executable: at least `30,493` bytes to reach `255,999`, because Firebase requires a value **strictly smaller than 256,000 bytes**. The existing source-size limit (`<262,144`) is a separate limit and does not guarantee executable-size compliance.
+- Inventory archive/reactivation helper remains restored with the original invariant: consumable on-hand quantity must be zero; equipment available, maintenance, and damaged quantities must be zero (retired quantity may remain); Staff may archive, only Owner may reactivate. The inventory Emulator regression assertions passed in the previous local run.
+
+### Latest Local Rules-Size Remediation — Pending Owner Execution
+
+- Centralized Factory Reset delete authorization for the **25 explicitly manifested top-level operational collections** into one exact two-segment match with a strict collection-name allowlist and `canFactoryResetDelete()`.
+- Removed 22 repeated top-level `allow delete: if canFactoryResetDelete()` clauses and removed the duplicate Factory Reset branch from three existing Staff-delete rules. The normal Staff delete predicates remain in those three rules.
+- Kept all four explicit nested-subcollection delete rules (communications, activities, offers, invoice adjustments) unchanged. The new two-segment root match does not use a recursive wildcard and is not intended to authorize arbitrary nested paths.
+- Simplified repeated Rules helper expansion in `isActiveStaff`, `isActiveOwner`, `isValidActiveClientAccountDoc`, `isActiveClientCustomerMatchForClient`, and `isFactoryResetRunning`. Missing actor/account/link documents still fail closed through the required field access. **The null guard in `isFactoryResetLocked()` was deliberately retained**, preserving the existing behavior that a missing Factory Reset singleton means operational writes are not locked.
+- Added a real Emulator regression assertion that an Owner cannot delete an unlisted nested path under an otherwise allowlisted root collection.
+- The scope-audit test baseline now expects the additional root-level match (`44` top-level + `4` nested = `48` non-root matches); helper counts remain `28` root + `173` localized = `201` total.
+- Current source is `209,201` LF-normalized UTF-8 bytes. Source size has not materially fallen; this optimization targets Firebase's inlined executable footprint by eliminating repeated policy expansion. The expected compiled-size saving is **NOT MEASURED** until another production Rules-only compiler attempt.
+- These post-deploy source and test changes are committed, but **lint, Vitest, the Firestore Rules Emulator, and the production build have not yet been rerun on this exact HEAD**. Do not deploy again until local gates pass.
+
 
 ---
 
@@ -319,11 +332,11 @@ All `171` helpers below moved from root (`/databases/{database}/documents`) into
   - `npm run build`: `PASS` — `4277` modules in `16.44s`; Vite large-chunk warning.
   - Commit `d78590772acd47d43348a50f75607e15b5e0dacc` corrected the test expectation to `173` localized / `201` total helpers.
 
-- **Latest Corrected Local Gate Diagnostics (2026-11-28, 17:04–17:06 UTC):**
+- **Latest Corrected Local Gate Diagnostics Before the New Reset Authorization Refactor (2026-11-28, 17:04–17:06 UTC; historical baseline):**
   - Git HEAD used by the Owner: `67fb050d58d8889f3a7187e404b669bd256cb73a`; working tree clean.
   - `npm run lint`: **PASS** (`exit=0`).
   - `npm run test:run`: **PASS** — `33/33` test files and `273/273` tests (`48.49s`), including the corrected scope-audit baseline.
   - `npm run test:rules:diagnostics`: **PASS** — real Firestore Emulator, all Rules suites including Phase 3 payment/evidence/adjustment/reset coverage; diagnostic runner exit `0`.
   - `npm run build`: **PASS** — `4277` modules transformed in `14.54s`; known Vite large-chunk warning remains non-fatal.
   - Overall `npm run verify:phase3`: **PASS, 4/4 stages**; log `D:\PROJECT VS\37V2\logs\phase3\phase3-gates-2026-11-28T17-04-27-269Z.txt`.
-  - Current Rules source is `209,123` LF-normalized UTF-8 bytes. Production compiled executable size remains **NOT MEASURED** and requires the controlled Rules-only production deploy to verify.
+  - At that tested HEAD the Rules source was `209,123` LF-normalized UTF-8 bytes. This complete 4/4 PASS predates the Factory Reset authorization centralization; it does not validate the current HEAD. The later owner Rules-only deploy measured `286,492` compiled executable bytes and was rejected.
