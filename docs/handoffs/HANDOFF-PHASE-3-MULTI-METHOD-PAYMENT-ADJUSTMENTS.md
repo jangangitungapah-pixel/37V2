@@ -157,7 +157,7 @@ All checks ran locally after final code, rules, scope-localization, and test edi
   - **No successful Firestore Rules release activation was reported.** The last confirmed active Ruleset remains `2ca8e80a-50ee-4a5d-8d6d-913d3c91cab9`. Hosting and indexes have changed from the full deploy; do not repeat a full deploy during this Rules remediation.
   - No production data backfill, no production `clientReservations` migration, and no Factory Reset execution against live data.
   - No merge into `main`, no PR opened, and no Phase 4 or Phase 5 code written.
-- **Recommended Owner Action:** In PowerShell, run `git status --short`, then `git pull --ff-only origin feature/phase-3-multi-method-payments-staff-cash-adjustments`, followed by `npm run verify:phase3` on current HEAD `6a5724f8b11f3cc6a172a3a633a3e9e07980fef2`. Do not deploy if any gate fails. If all four gates pass, use only `firebase deploy --only firestore:rules --project studio37classic --debug` to measure this candidate's compiled executable size. Do not run full `firebase deploy`. Keep Phase 4 blocked until the backend accepts the Rules release.
+- **Recommended Owner Action (current state):** The current candidate at HEAD `9cd18c810d317ab207c54bc937b739b36a76b9e6` has passed all 4 local Phase 3 gates. The next step is one controlled `firebase deploy --only firestore:rules --project studio37classic --debug` attempt to measure backend compiled executable size. Do not run full `firebase deploy`. If Firebase rejects compiled size, do not retry until another specific optimization is made and all four gates pass again. Keep Phase 4 blocked until the backend accepts the Rules release.
 
 
 ### 5.4. Rollback Revalidation & Helper-Caching Candidate (2026-11-29)
@@ -174,3 +174,16 @@ After that gate, the current branch received:
 - `6a5724f8b11f3cc6a172a3a633a3e9e07980fef2`: local reuse of the auth token/provider map in `hasEligibleClientToken()`.
 
 These are source-level candidate optimizations only. They do not change match scopes or grant additional permissions by design, but must be verified by the Emulator on the latest HEAD. Firebase's compiled byte count has not been measured for this candidate. **Do not deploy until all 4 local gates pass on current HEAD.**
+
+
+### 5.5. Helper-Caching Candidate Gate — PASS 4/4 (2026-11-29)
+
+The Owner ran `npm run verify:phase3` against Git HEAD `9cd18c810d317ab207c54bc937b739b36a76b9e6`, with a clean working tree:
+- ESLint: **PASS** (exit 0).
+- Vitest: **PASS** — 33/33 test files, 273/273 tests.
+- Firestore Rules Emulator: **PASS** — all diagnostic suites passed, including Staff Cash Desk, Client Cash restriction, payment evidence, adjustments, Factory Reset manifest/nested-path protections, and identity-link coverage.
+- Production build: **PASS** — 4,277 modules transformed in 15.05s; known non-fatal large-chunk warning remains (main chunk about 3.72 MB, gzip about 1.005 MB).
+- Overall: **PASS, 4/4**. Diagnostic log: `logs/phase3/phase3-gates-2026-11-28T19-17-11-179Z.txt`.
+- This gate covers the helper-caching changes in commits `a3098fd9e329ab5dd0240b4a18bd588037f1b7a0` and `6a5724f8b11f3cc6a172a3a633a3e9e07980fef2`, because the tested HEAD includes both.
+- Firebase production compiled executable size is still **NOT MEASURED** for this candidate. The historical 286,267-byte result is from the pre-optimization source.
+- **Next action:** one controlled Rules-only attempt using `firebase deploy --only firestore:rules --project studio37classic --debug`. Do not run full `firebase deploy`; do not retry if the backend rejects compiled size without a further gated source change.
