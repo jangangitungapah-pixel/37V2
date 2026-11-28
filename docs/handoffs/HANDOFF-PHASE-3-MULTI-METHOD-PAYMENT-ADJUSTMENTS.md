@@ -67,8 +67,8 @@ Phase 3 delivers the complete domain engine, transactional persistence, security
 All checks ran locally after final code, rules, scope-localization, and test edits (`git diff --check`: `exit=0`):
 
 1. **Firestore Rules Scope Audit (`npm run audit:rules:scope`) — PASS (`exit=0`)**
-   - Validated `43` collection-level matches + `4` nested subcollection matches (`47` non-root matches), `200` total helpers (`28` cross-collection helpers retained at root, `172` collection/subcollection-localized helpers, `0` localizable root candidates remaining, `0` unused helpers, `0` scope/wildcard resolution errors).
-   - Source size after AST optimization: `208,757` LF-normalized UTF-8 bytes (`213,460` Windows CRLF disk bytes), strictly below the `262,144`-byte source limit (`gFn: 54,582` `-27.3%` vs `13beb82`; `eFn: 65,856` `-20.9%` vs `13beb82`).
+   - Validated `43` collection-level matches + `4` nested subcollection matches (`47` non-root matches), `201` total helpers (`28` cross-collection helpers retained at root, `173` collection/subcollection-localized helpers, `0` localizable root candidates remaining, `0` unused helpers, `0` scope/wildcard resolution errors) after restoring `isInventoryCanArchive`.
+   - Current Rules source after inventory helper restoration: `209,123` LF-normalized UTF-8 bytes, strictly below the `262,144`-byte source limit. The recorded `gFn`/`eFn` AST proxy deltas (`-27.3%` / `-20.9%`) are from the pre-restoration snapshot and have not yet been recomputed.
 
 2. **`npm run verify:phase1` — PASS (`4/4` stages at Phase 3 baseline `47c3a5e` prerequisites)**
    - Recorded prior Phase 1 baseline gate on `feature/phase-3-multi-method-payments-staff-cash-adjustments`: `32/32` test files (`270/270` tests), Real Rules Emulator `PASS`, Vite `PASS` (`logs/phase1/phase1-gates-2026-11-28T07-12-24-948Z.txt`).
@@ -76,7 +76,7 @@ All checks ran locally after final code, rules, scope-localization, and test edi
 3. **`npm run verify:phase2` — PASS (`4/4` stages at Phase 3 baseline `47c3a5e` prerequisites)**
    - Recorded prior Phase 2 regression gate on `feature/phase-3-multi-method-payments-staff-cash-adjustments`: `32/32` test files (`270/270` tests), Real Rules Emulator `PASS`, Vite `PASS` (`logs/phase2/phase2-gates-2026-11-28T07-13-55-356Z.txt`).
 
-4. **`npm run verify:phase3` (Latest Post-Remediation Gate) — PASS (`4/4` stages)**
+4. **`npm run verify:phase3` (Previous Complete Gate, Before Inventory Helper Restoration) — PASS (`4/4` stages; historical snapshot superseded by Section 5 latest diagnostics)**
    - **ESLint (`npm run lint`):** `PASS` (`exit=0`, `0` errors)
    - **Vitest (`npm run test:run`):** `PASS` (`exit=0`, `33/33` test files, `273/273` tests passed, `53.18s`, including `rules-scope-audit.test.js` and `public-availability.test.jsx`)
    - **Real Firestore Security Rules Emulator (`npm run test:rules:diagnostics`):** `PASS` (`exit=0`, `21/21` suites — `ALL FIRESTORE SECURITY RULES TESTS PASSED (REAL EMULATOR)!`; log `logs/firestore-rules/rules-diagnostics-2026-11-28T12-14-16-121Z.txt`)
@@ -93,7 +93,7 @@ All checks ran locally after final code, rules, scope-localization, and test edi
   - Phase 3 Ruleset **`65f12907-04f3-40e8-9ff2-278ac527da9d`** (`47c3a5e:firestore.rules`) was rejected at `331,716` compiled bytes, and scope-localization-only commit **`13beb82`** was subsequently rejected at **`331,195` compiled bytes** (`HTTP 400 INVALID_ARGUMENT: Total size of compiled executables must be smaller than 256000 bytes`), proving scope localization alone saved only `521` backend bytes due to Firebase's AST helper inlining.
 - **Local Scope + AST-Compression Remediation Executed:**
   - Follow-up remediation (`docs/architecture/FIRESTORE-RULES-SCOPE-OPTIMIZATION.md`) compressed inlined rule expressions across root auth/ownership (`hasVerifiedGoogleEmail` localized, `isClientUidOwner` + `getFactoryResetOperation` removed, `hasEligibleClientToken` separated from email regex provisioning), merged strictly symmetric `get, list` / `create, update` rules (`197 -> 184` allow rules), removed redundant `isValidBookingFocusedPricingUpdate` (`796` tokens) while keeping `bookings` within the `1,000` runtime expression limit, modularized `inventoryItems`/`galleryItems`/`clientProfiles`/`clientAccounts`/`reviewInvitations`/`customerReviews` update shapes, and consolidated `clientReservations` canonical sync queries.
-  - This reduced grouped AST size by **`-27.3%` (`gFn: 75,041 -> 54,582`)** and per-op AST size by **`-20.9%` (`eFn: 83,234 -> 65,856`)** at **`208,757` LF source bytes** while retaining all `47` collection/subcollection scopes (`28` root, `172` localized, `0` localizable candidates, `0` unused helpers).
+  - At the pre-restoration snapshot this reduced grouped AST size by **`-27.3%` (`gFn: 75,041 -> 54,582`)** and per-op AST size by **`-20.9%` (`eFn: 83,234 -> 65,856`)**. Current source after restoring the inventory helper is `209,123` LF bytes and retains all `47` collection/subcollection scopes (`28` root, `173` localized, `0` localizable candidates, `0` unused helpers). AST proxy totals need a fresh post-restoration run.
   - Post-remediation compiled executable size remains **`NOT MEASURED`** locally (`.firebaserc` configures only production `studio37classic`; the Firestore Emulator tests semantics and expression budgets rather than production compiled executable bytes). Verify actual backend size `< 256,000` bytes with `firebase deploy --only firestore:rules --project studio37classic --debug` when authorized.
 
 ---
@@ -103,8 +103,19 @@ All checks ran locally after final code, rules, scope-localization, and test edi
 - The Owner attempted another full `firebase deploy` after AST optimization. The CLI still returned HTTP 409 for the existing `cloud.firestore` release.
 - New compiler warning: `isInventoryCanArchive` is referenced by `isValidInventoryArchiveOrReactivateUpdate` but its declaration was dropped during AST refactoring. This is a real inventory archive/reactivation regression.
 - Restored the legacy helper semantics in the Phase 3 Rules source: consumable archive requires `onHandQuantity == 0`; equipment archive requires `availableQuantity == 0`, `maintenanceQuantity == 0`, and `damagedQuantity == 0`; retired quantity may remain. Staff may archive; only Owner may reactivate.
-- Added a real Firestore Rules Emulator regression case for active-stock archive denial, Staff archive with retired-only equipment, Staff reactivation denial, and Owner reactivation approval. The new case is pending execution on the Owner's local checkout.
+- Added a real Firestore Rules Emulator regression case for active-stock archive denial, Staff archive with retired-only equipment, Staff reactivation denial, and Owner reactivation approval. All four assertions executed successfully in the latest local Rules Emulator diagnostics (`exit=0`).
 - The optimized Rules backend compiled executable size remains unmeasured. Source size, local AST proxies, and emulator passes do not prove Firebase's 256,000-byte production compiled executable limit.
+
+
+### 5.1. Latest Local Gate Diagnostics & Corrected Audit Baseline (2026-11-28)
+
+- The latest owner-run gate was recorded at Git HEAD `a4813b0d0e49df8fa8fa1baef7d1a5eb6d18ff2d`, with a clean working tree.
+- **ESLint:** `PASS` (`exit=0`).
+- **Vitest:** `FAIL` only because `src/lib/firestore/rules-scope-audit.test.js` still expected `172` localized helpers (`200` total). The restored Rules source correctly reports `173` localized helpers (`201` total; `28` root). Result: `32/33` files and `272/273` tests passed.
+- **Real Firestore Rules Emulator:** `PASS` (`exit=0`), including Phase 3 payment/evidence/adjustment/reset coverage and the four inventory archive/reactivation assertions.
+- **Production build:** `PASS` (`exit=0`), `4277` modules transformed in `16.44s`; Vite emitted its existing large-chunk warning.
+- Corrected the strict audit fixture and committed `d78590772acd47d43348a50f75607e15b5e0dacc` (`test(rules): update scope audit baseline for restored inventory helper`). This commit updates the expected counts to `173` localized and `201` total helpers; the corrected gate has **not yet been rerun**.
+- Production compiled executable size remains **NOT MEASURED**. Do not run a full deployment; after the corrected local gate passes, perform only the controlled Rules-only deployment and inspect the underlying API response if Firebase returns another HTTP 409.
 
 ---
 
