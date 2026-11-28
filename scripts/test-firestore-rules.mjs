@@ -10294,36 +10294,42 @@ async function runTests() {
       version: 1,
     });
   };
-  const archivePatch = async ({ itemId, token, actorUid, version }) => userRequest(
-    'PATCH',
-    `/inventoryItems/${itemId}`,
-    token,
-    {
-      fields: toFsFields({
-        isActive: false,
-        lowStock: false,
-        inMaintenance: false,
-        hasDamagedOrRetired: false,
-        updatedByUid: actorUid,
-        version,
-      }),
-      updateMask: {
-        fieldPaths: ['isActive', 'lowStock', 'inMaintenance', 'hasDamagedOrRetired', 'updatedAt', 'updatedByUid', 'version'],
-      },
-      updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
-    },
-  );
+  const inventoryStatusCommit = ({ itemId, token, actorUid, version, isActive, hasDamagedOrRetired }) =>
+    userRequest('POST', ':commit', token, {
+      writes: [
+        {
+          update: {
+            name: `${DB_ROOT}/inventoryItems/${itemId}`,
+            fields: toFsFields({
+              isActive,
+              lowStock: false,
+              inMaintenance: false,
+              hasDamagedOrRetired,
+              updatedByUid: actorUid,
+              version,
+            }),
+          },
+          updateMask: {
+            fieldPaths: ['isActive', 'lowStock', 'inMaintenance', 'hasDamagedOrRetired', 'updatedAt', 'updatedByUid', 'version'],
+          },
+          updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+          currentDocument: { exists: true },
+        },
+      ],
+    });
 
   await seedArchiveEquipment({
     itemId: 'inv_p3_archive_blocked',
     itemCode: 'INV-P3-BLOCK',
     stock: { availableQuantity: 1, maintenanceQuantity: 0, damagedQuantity: 0, retiredQuantity: 0 },
   });
-  const activeStockArchiveDenied = await archivePatch({
+  const activeStockArchiveDenied = await inventoryStatusCommit({
     itemId: 'inv_p3_archive_blocked',
     token: TOKEN_STAFF,
     actorUid: 'staff-1',
     version: 2,
+    isActive: false,
+    hasDamagedOrRetired: false,
   });
   assert.equal(activeStockArchiveDenied.status, 403, 'Inventory archive must be denied while usable equipment stock remains');
 
@@ -10332,36 +10338,34 @@ async function runTests() {
     itemCode: 'INV-P3-RETIRED',
     stock: { availableQuantity: 0, maintenanceQuantity: 0, damagedQuantity: 0, retiredQuantity: 3 },
   });
-  const staffArchiveAllowed = await archivePatch({
+  const staffArchiveAllowed = await inventoryStatusCommit({
     itemId: 'inv_p3_archive_retired_only',
     token: TOKEN_STAFF,
     actorUid: 'staff-1',
     version: 2,
+    isActive: false,
+    hasDamagedOrRetired: false,
   });
   assert.equal(staffArchiveAllowed.status, 200, `Staff archive with retired-only equipment stock failed: ${JSON.stringify(staffArchiveAllowed.body)}`);
 
-  const staffReactivateDenied = await userRequest(
-    'PATCH',
-    '/inventoryItems/inv_p3_archive_retired_only',
-    TOKEN_STAFF,
-    {
-      fields: toFsFields({ isActive: true, updatedByUid: 'staff-1', version: 3 }),
-      updateMask: { fieldPaths: ['isActive', 'updatedAt', 'updatedByUid', 'version'] },
-      updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
-    },
-  );
+  const staffReactivateDenied = await inventoryStatusCommit({
+    itemId: 'inv_p3_archive_retired_only',
+    token: TOKEN_STAFF,
+    actorUid: 'staff-1',
+    version: 3,
+    isActive: true,
+    hasDamagedOrRetired: true,
+  });
   assert.equal(staffReactivateDenied.status, 403, 'Staff must not reactivate archived inventory');
 
-  const ownerReactivateAllowed = await userRequest(
-    'PATCH',
-    '/inventoryItems/inv_p3_archive_retired_only',
-    TOKEN_OWNER,
-    {
-      fields: toFsFields({ isActive: true, updatedByUid: 'owner-1', version: 3 }),
-      updateMask: { fieldPaths: ['isActive', 'updatedAt', 'updatedByUid', 'version'] },
-      updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
-    },
-  );
+  const ownerReactivateAllowed = await inventoryStatusCommit({
+    itemId: 'inv_p3_archive_retired_only',
+    token: TOKEN_OWNER,
+    actorUid: 'owner-1',
+    version: 3,
+    isActive: true,
+    hasDamagedOrRetired: true,
+  });
   assert.equal(ownerReactivateAllowed.status, 200, `Owner reactivation failed: ${JSON.stringify(ownerReactivateAllowed.body)}`);
 
   // Factory Reset active running lock allows Owner to delete invoices/{id}/adjustments/{adjId} (before parent invoice)
