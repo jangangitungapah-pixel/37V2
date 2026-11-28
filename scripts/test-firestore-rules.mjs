@@ -5785,7 +5785,17 @@ async function runTests() {
     403,
     'Owner CANNOT delete clientAccounts even during running Factory Reset',
   );
-  console.log('✓ Preserved targets & Staff/Unauth delete protection passed');
+
+  // The centralized two-segment manifest match must not authorize arbitrary nested paths.
+  await adminSetDoc('bookings/reset_guard/unlistedSubcollection/unlisted_doc', {
+    fixture: 'not-a-factory-reset-target',
+  });
+  assert.equal(
+    (await userRequest('DELETE', '/bookings/reset_guard/unlistedSubcollection/unlisted_doc', TOKEN_OWNER)).status,
+    403,
+    'Factory Reset delete rule must not cover unlisted nested paths under an eligible root collection',
+  );
+  console.log('✓ Preserved targets, unlisted nested-path denial & Staff/Unauth delete protection passed');
 
   // 6. WHILE RUNNING: Owner CAN batch delete up to 10 operational docs in a single writeBatch, plus every targeted path
   const tenBatchDeletes = [
