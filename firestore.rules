@@ -33,15 +33,17 @@ service cloud.firestore {
     }
 
     function hasEligibleClientToken() {
-      return request.auth != null
-        && ('firebase' in request.auth.token)
-        && request.auth.token.get('email', null) is string
-        && request.auth.token.email.size() > 0
+      let token = request.auth == null ? null : request.auth.token;
+      let firebase = token == null ? null : token.get('firebase', null);
+      return token != null
+        && firebase != null
+        && token.get('email', null) is string
+        && token.email.size() > 0
         && (
-          request.auth.token.firebase.sign_in_provider == 'password'
+          firebase.sign_in_provider == 'password'
           || (
-            request.auth.token.firebase.sign_in_provider == 'google.com'
-            && request.auth.token.get('email_verified', false) == true
+            firebase.sign_in_provider == 'google.com'
+            && token.get('email_verified', false) == true
           )
         );
     }
