@@ -368,11 +368,12 @@ The Owner ran npm run verify:phase3 at Git HEAD 328480ebef73f0089429ed9d9fa848b8
 
 ### Current working baseline and deployment boundary
 - The restored pre-optimization Rules source was **209,201 LF-normalized UTF-8 bytes** and had a measured Firebase compiled executable size of **286,267 bytes**. It therefore exceeded the strict < 256,000-byte backend limit by at least 30,268 bytes.
-- The current branch contains a targeted helper-caching candidate in commits `a3098fd9e329ab5dd0240b4a18bd588037f1b7a0` and `6a5724f8b11f3cc6a172a3a633a3e9e07980fef2`. These commits have **not yet been run through the local gates or measured by Firebase's production compiler**. The prior 286,267-byte measurement belongs to the pre-optimization source and must not be attributed to the new candidate.
+- The targeted helper-caching candidate is committed in `a3098fd9e329ab5dd0240b4a18bd588037f1b7a0` and `6a5724f8b11f3cc6a172a3a633a3e9e07980fef2`. The Owner subsequently ran all four local Phase 3 gates against the latest branch HEAD `9cd18c810d317ab207c54bc937b739b36a76b9e6` and **all 4/4 passed** (see Section 9). 
 - The candidate preserves the staff/client role conditions, fail-closed behavior for missing profile/link documents, Factory Reset lock null guard, and the manifest-scoped top-level deletion boundary. Changes replace repeated snapshot reads and repeated token/audit-id expressions with local `let` bindings; no match scopes or allow clauses were moved.
+- The candidate's Firebase production compiled executable size is still **NOT MEASURED**. The prior 286,267-byte measurement belongs to the pre-optimization 209,201-byte source and must not be attributed to this candidate.
 - Latest rejected Ruleset is `d0b0c7f3-eb84-4255-a8af-52b014a465eb` at 325,142 bytes. The last confirmed active production release remains `2ca8e80a-50ee-4a5d-8d6d-913d3c91cab9`.
 - Hosting and Firestore indexes were successfully deployed by the Owner's earlier full deploy. Do not run full `firebase deploy` while continuing the Rules-only remediation.
-- The candidate must first pass all four local gates. Only the Firebase backend response to a controlled Rules-only deployment can prove compiled-size compliance; source byte counts, helper call-graph estimates, and Emulator passes are not substitutes.
+- The current candidate has passed all four local gates. The remaining verification is a controlled Rules-only production compiler attempt; only the backend response can prove compiled-size compliance. Source byte counts, helper call-graph estimates, and Emulator passes are not substitutes.
 
 
 ---
@@ -396,7 +397,13 @@ The branch then received two commits:
 The exact helpers changed are `isActiveStaff`, `isActiveOwner`, `isValidActiveClientAccountDoc`, `isActiveClientCustomerMatchForClient`, `isFactoryResetRunning`, `isOwnerReviewedIdentityBindingAfter`, and `hasEligibleClientToken`. The changes use local `let` bindings to avoid repeating identical `get()` / `getAfter()` expressions. No match block, allow condition, collection allowlist, or nested delete rule was moved or broadened.
 
 ### Current gate and deployment status
-- Current branch HEAD: `6a5724f8b11f3cc6a172a3a633a3e9e07980fef2`.
-- The 4/4 gate above was run on parent baseline `a1f8a587...`, before the helper-caching commits. Re-run all four gates on the current HEAD before any deployment attempt.
-- The previous Firebase measurement of 286,267 compiled bytes applies only to the pre-optimization 209,201-byte Rules source. The current candidate's compiled size is **NOT MEASURED**.
-- Do not deploy until the current HEAD passes the complete local gate. Then, and only then, use a controlled `firebase deploy --only firestore:rules --project studio37classic --debug` to obtain the backend measurement. Do not run full `firebase deploy`.
+- Current branch HEAD: `9cd18c810d317ab207c54bc937b739b36a76b9e6`.
+- The Owner ran `npm run verify:phase3` with a clean working tree at that exact HEAD (log started 2026-11-28T19:17:11Z; completed 2026-11-28T19:19:03Z):
+  - ESLint: **PASS**.
+  - Vitest: **PASS** — 33/33 test files and 273/273 tests.
+  - Firestore Rules Emulator: **PASS** — all diagnostics, including Phase 3 payments/cash restrictions/evidence/adjustments, Factory Reset manifest and nested-path protections, and identity-link coverage.
+  - Production build: **PASS** — 4,277 modules transformed in 15.05s.
+  - Overall: **PASS, 4/4 stages**. Working tree was clean.
+- A non-fatal Vite large-chunk warning remains: main JavaScript chunk approximately 3.72 MB (gzip approximately 1.005 MB). This does not fail the current gate and is a separate bundle-optimization task.
+- The previous Firebase measurement of 286,267 compiled bytes applies only to the pre-optimization 209,201-byte Rules source. The current helper-caching candidate's compiled size is **NOT MEASURED**.
+- The local gates now permit one controlled `firebase deploy --only firestore:rules --project studio37classic --debug` attempt to obtain the backend measurement. Do not run full `firebase deploy`. If the backend rejects the Ruleset on compiled size, do not retry without another measured source optimization.
