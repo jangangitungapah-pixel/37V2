@@ -187,3 +187,19 @@ The Owner ran `npm run verify:phase3` against Git HEAD `9cd18c810d317ab207c54bc9
 - This gate covers the helper-caching changes in commits `a3098fd9e329ab5dd0240b4a18bd588037f1b7a0` and `6a5724f8b11f3cc6a172a3a633a3e9e07980fef2`, because the tested HEAD includes both.
 - Firebase production compiled executable size is still **NOT MEASURED** for this candidate. The historical 286,267-byte result is from the pre-optimization source.
 - **Next action:** one controlled Rules-only attempt using `firebase deploy --only firestore:rules --project studio37classic --debug`. Do not run full `firebase deploy`; do not retry if the backend rejects compiled size without a further gated source change.
+
+
+### 5.6. Latest Rules-only compiler result — REJECTED (2026-11-28)
+
+The Owner ran the authorized Rules-only deployment command after the 4/4 gate:
+`firebase deploy --only firestore:rules --project studio37classic --debug`.
+
+Observed backend result:
+- Ruleset created: `bb5ff8a0-69a7-4164-a436-a98468a816ab`.
+- Release PATCH rejected with HTTP 400 `INVALID_ARGUMENT`: compiled executable **285,715 bytes**, while Firebase requires **strictly below 256,000 bytes**.
+- CLI fallback POST returned HTTP 409 `ALREADY_EXISTS`; this is secondary to the failed 400 PATCH.
+- Required reduction from this exact measurement: **at least 29,716 bytes** to reach 255,999.
+- No successful Rules release activation is shown. The last separately confirmed active release remains `2ca8e80a-50ee-4a5d-8d6d-913d3c91cab9`.
+- The helper-caching source changes produced only a **552-byte** improvement versus the previous measured 286,267-byte candidate. Do not repeat cache-only variations and do not redeploy this exact source.
+- Rules source blob tested: `34a47c6a11c916e12af06eb596c3ded0ea3621d2`. The complete local gate passed 4/4 at HEAD `9cd18c810d317ab207c54bc937b739b36a76b9e6`; docs-only commits after that gate did not alter `firestore.rules`.
+- **Next session:** investigate a materially different reduction of the expanded Rules expression tree. Keep the existing security invariants, match-scope/nested-path boundary, and all regression coverage. After a source change, rerun all 4 local Phase 3 gates; only then request one controlled Rules-only deploy to measure the backend executable. Never run full `firebase deploy` for this remediation.
