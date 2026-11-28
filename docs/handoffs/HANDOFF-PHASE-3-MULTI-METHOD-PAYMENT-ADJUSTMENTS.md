@@ -129,14 +129,21 @@ All checks ran locally after final code, rules, scope-localization, and test edi
 - The central Factory Reset rule allowlists only the 25 top-level collections in `FACTORY_RESET_DELETION_MANIFEST`; four explicit nested subcollection delete rules remain. It does not use a recursive wildcard. Existing Staff delete predicates remain on the three special collections with ordinary delete behavior.
 - Repeated auth/reset helper accesses were simplified, while positive document field checks remain fail-closed. The explicit null guard in `isFactoryResetLocked()` was restored intentionally.
 - Added a Rules Emulator regression for `/bookings/reset_guard/unlistedSubcollection/unlisted_doc`; Owner deletion must return `403` even while reset is running.
-### Latest Match-Local Helper Graph Remediation (2026-11-29)
-- **Rules source commit:** `cb5ec28704c9a71bde5accb7333caed3dd119184`; subsequent scope-audit test commit: `c5cd8500812baaeb07caa6025e7e0c319a903939`.
-- Kept only three cross-collection helpers at documents root: `isActiveStaff`, `isActiveOwner`, and `isFactoryResetLocked`.
-- Moved the other 25 root helpers into the collection match scopes that consume them. This creates 121 localized declarations across 23 collection match scopes; original predicate bodies are preserved. This is scope placement, not a policy relaxation.
-- Structural inventory: **297 total helper declarations = 3 root + 294 localized**, with 44 collection-level and 4 nested matches. The code-side structural preflight found zero unresolved helper references and zero duplicate declarations within the same match scope. The repository Vitest audit was updated to assert these counts.
-- Current `firestore.rules` source is **239,950 LF-normalized UTF-8 bytes** (estimated Windows CRLF checkout: 245,413 bytes), below the 262,144-byte source limit. This does NOT prove the backend compiled executable is below its separate limit.
-- **Current verification:** lint, Vitest, Rules Emulator, and production build are all **PENDING** for the exact latest branch tip. The prior 4/4 PASS predates the latest match-local helper graph change and is historical only.
-- **Latest backend compile failure before this change:** 286,267 bytes (must be at most 255,999; minimum required reduction 30,268 bytes), candidate Ruleset `63ad1405-9b1b-4b44-8298-433317866503`. The new source has not yet been submitted to the Firebase backend compiler.
+### 5.3. Rejected Match-Local Helper Experiment & Rollback (2026-11-29)
+
+- On Git HEAD 328480ebef73f0089429ed9d9fa848b8b334751e, the Owner reran npm run verify:phase3 with a clean working tree:
+  - ESLint: PASS.
+  - Vitest: FAIL — 32/33 test files and 272/273 tests passed. The only failure was src/features/public-availability/public-availability.test.jsx:363. Its source-contract regex expected allow read directly after match /bookings/{bookingId}; the temporary local helper copies inserted declarations before the allow statement.
+  - Real Firestore Rules Emulator: PASS — all suite assertions completed, including Phase 3 payments, cash restrictions, evidence, adjustments, Factory Reset and identity linking.
+  - Production build: PASS.
+  - Overall verify:phase3: FAIL because Vitest exited 1.
+- The subsequent Rules-only backend attempt created candidate Ruleset d0b0c7f3-eb84-4255-a8af-52b014a465eb. Compiled executable size was **325,142 bytes**, rejected with HTTP 400 INVALID_ARGUMENT. This is **38,875 bytes larger** than the prior 286,267-byte failure. The CLI fallback POST returned 409 ALREADY_EXISTS; it is not the primary failure.
+- Conclusion: copying shared root helpers into multiple collection match scopes increased the backend compiled size and was rejected. This helper-localization experiment is rolled back; do not reuse it.
+- Rollback commit ebf8ce8634d1337512fef89b255dd75c194fdecc restored firestore.rules to blob 355c269baeb30281423b81e4bedff92fb4a3fab8 (209,201 LF-normalized UTF-8 bytes) and retained the Factory Reset manifest-scoped delete hardening and explicit null guard in isFactoryResetLocked().
+- Rollback commit 87b793f54516be8b2b8b1b? (see note: latest branch history is authoritative) restored src/lib/firestore/rules-scope-audit.test.js to the corresponding 28 root + 173 localized = 201 helper inventory, which also restores the public availability source-contract match layout.
+- **Current rollback has not yet been revalidated locally.** Previous backend measurement for this restored Rules source is still 286,267 compiled bytes, so compiled size remains unresolved. The last confirmed active production release remains 2ca8e80a-50ee-4a5d-8d6d-913d3c91cab9.
+- Hosting and Firestore indexes were successfully deployed by the earlier full deploy. Do not repeat a full firebase deploy.
+
 
 ---
 
